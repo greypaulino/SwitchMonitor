@@ -18,17 +18,22 @@ import com.greypaulino.switchmonitor.ui.StartScreen
 import com.greypaulino.switchmonitor.ui.theme.SwitchMonitorTheme
 
 class MainActivity : ComponentActivity() {
+    private companion object { const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK" }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Remote.init(this)
         // Android 13+ asks once before showing notifications (files received, the clipboard service).
-        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            val prefs = getSharedPreferences("switchmonitor", MODE_PRIVATE)
-            if (!prefs.getBoolean("askedNotifications", false)) {
-                prefs.edit().putBoolean("askedNotifications", true).apply()
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
-            }
+        // Newer Android also asks before the app may talk to the local network (finding computers, connecting by IP): without it nothing connects.
+        val missing = mutableListOf<String>()
+        fun lacks(permission: String) = checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        val prefs = getSharedPreferences("switchmonitor", MODE_PRIVATE)
+        if (android.os.Build.VERSION.SDK_INT >= 33 && lacks(android.Manifest.permission.POST_NOTIFICATIONS) && !prefs.getBoolean("askedNotifications", false)) {
+            prefs.edit().putBoolean("askedNotifications", true).apply()
+            missing += android.Manifest.permission.POST_NOTIFICATIONS
         }
+        if (android.os.Build.VERSION.SDK_INT >= 36 && lacks(LOCAL_NETWORK)) missing += LOCAL_NETWORK
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 7)
         Updates.init(this)
         if (intent?.getBooleanExtra("openUpdates", false) == true) Updates.openDialog()
         setContent {
