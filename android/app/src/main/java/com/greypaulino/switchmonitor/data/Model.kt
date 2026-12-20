@@ -21,6 +21,9 @@ data class PcState(
     val portable: Boolean = false,
     /** The program that plays media on the computer: is it silenced, is sound coming out, is it playing. Null on older versions. */
     val media: MediaState? = null,
+    /** The group's chain (linked brightness) as this computer has it, and when it was switched (0 = never, or an older version). */
+    val chain: Boolean = false,
+    val chainAt: Long = 0,
 )
 
 data class MediaState(val muted: Boolean, val audible: Boolean, val playing: Boolean)
@@ -45,6 +48,15 @@ data class Display(
     val owner: String = "",
     /** The id the owner knows the display by (the phone's [id] adds the owner, so two computers never clash). */
     val key: String = "",
+    /** "GREY connected", shown for a moment where the name is when its computer arrives. */
+    val arrival: String? = null,
+    /** Contact with its computer was lost: grey for a moment; [leaving] while its row folds away. */
+    val away: Boolean = false,
+    val leaving: Boolean = false,
+    /** The computers that list this display: its own, and those that see it as another computer's (the group's filter). */
+    val seenBy: Set<String> = emptySet(),
+    /** Filtering by a computer: the name of the computer this display belongs to, when it is another one. */
+    val remoteOf: String? = null,
 )
 
 data class InputPort(val code: Int, val label: String, val current: Boolean, val inCycle: Boolean)
@@ -62,11 +74,13 @@ data class AppItem(val id: String, val name: String, val running: Boolean = fals
 data class AppsList(val allowed: Boolean, val items: List<AppItem>)
 
 /** A computer that answered the Wi-Fi search. */
-data class Found(val name: String, val host: String, val port: Int, val deviceId: String = "")
+data class Found(val name: String, val host: String, val port: Int, val deviceId: String = "", val group: String = "", val wired: Boolean = false)
 
 internal fun parseState(o: JSONObject): PcState = PcState(
     computer = o.optString("computer"),
     linked = o.optBoolean("linked"),
+    chain = o.optBoolean("chain"),
+    chainAt = o.optLong("chainAt"),
     canLink = o.optBoolean("canLink"),
     displays = o.optJSONArray("displays").objects().map { d ->
         Display(

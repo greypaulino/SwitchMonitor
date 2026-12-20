@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <OutputType>WinExe</OutputType>
     <!-- 10.0.19041: the Windows media session API (what is playing, to control it from the phone's Remote tab). -->
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
@@ -12,7 +13,7 @@
     <AssemblyName>SwitchMonitor</AssemblyName>
     <RootNamespace>SwitchMonitor.App</RootNamespace>
     <ApplicationIcon>..\..\monitor-switch.ico</ApplicationIcon>
-    <Version>2.0.1</Version>
+    <Version>2.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

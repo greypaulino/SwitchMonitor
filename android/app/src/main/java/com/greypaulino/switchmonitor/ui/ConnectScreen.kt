@@ -1,6 +1,21 @@
 package com.greypaulino.switchmonitor.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -54,7 +69,10 @@ import androidx.compose.ui.unit.sp
 import com.greypaulino.switchmonitor.data.Phase
 import com.greypaulino.switchmonitor.data.Remote
 import com.greypaulino.switchmonitor.data.RemoteUi
+import com.greypaulino.switchmonitor.ui.theme.Card
 import com.greypaulino.switchmonitor.ui.theme.Green
+import com.greypaulino.switchmonitor.ui.theme.Track
+import com.greypaulino.switchmonitor.ui.theme.Warn
 import com.greypaulino.switchmonitor.ui.theme.Ground
 import com.greypaulino.switchmonitor.ui.theme.Ink
 import com.greypaulino.switchmonitor.ui.theme.Line
@@ -67,58 +85,176 @@ private val Pad = androidx.compose.foundation.layout.PaddingValues(14.dp)
 
 // ---- The start: the two ways to connect ----
 
-/** What the phone asks first: join the group of the person's computers (My devices), or connect to one computer. */
+/** What the phone asks first: join the group of the person's computers, or connect to one computer. */
 @Composable
 fun StartScreen(ui: RemoteUi) {
     Box(Modifier.fillMaxSize().background(Ground)) {
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(Modifier.padding(horizontal = 4.dp, vertical = 8.dp)) {
-                Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Raised), contentAlignment = Alignment.Center) {
-                    Icon(Glyphs.Monitor, null, Modifier.size(26.dp), tint = Text)
+            DeviceArt(Modifier.padding(top = 28.dp).fillMaxWidth().height(172.dp))
+            Text("SwitchMonitor", Modifier.padding(top = 28.dp), fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp, color = Text)
+            Text("How do you want to connect?", Modifier.padding(top = 6.dp, bottom = 36.dp), fontSize = 16.sp, color = Muted)
+            // The group is the way the app is meant to be used: it is the one that stands out.
+            val joined = ui.inGroup
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Text).clickable { Remote.chooseMode("group") }.padding(20.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Glyphs.Link, null, Modifier.size(24.dp), tint = Ink)
+                    Text(
+                        if (joined) "Open ${ui.groupName.ifBlank { "my group" }}" else "Join a group",
+                        Modifier.weight(1f).padding(start = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ink,
+                    )
+                    Icon(Glyphs.ChevronRight, null, Modifier.size(20.dp), tint = Ink)
                 }
-                Text("SwitchMonitor", Modifier.padding(top = 18.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Text)
-                Text("How do you want to connect?", Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 21.sp, color = Muted)
+                Text(
+                    if (joined) "This phone is already in it." else "All your computers at once. You type one code, once.",
+                    Modifier.padding(top = 8.dp, start = 38.dp), fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFF454545),
+                )
             }
-            ModeCard(
-                Glyphs.Link, "Join a group",
-                if (ui.inGroup) "This phone is already in your group of devices (My devices). Open it." else "Add this phone to My devices, the group of your computers, with the code one of them shows. After that it connects to all of them by itself.",
-            ) { Remote.chooseMode("group") }
-            ModeCard(
-                Glyphs.Monitor, "Connect to one computer",
-                "Pair with a single computer using the code of its Settings › Devices › Phone, without a group.",
-            ) { Remote.chooseMode("computer") }
-            UpdateButton()
+            Row(
+                Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).border(1.dp, Line, RoundedCornerShape(24.dp))
+                    .clickable { Remote.chooseMode("computer") }.padding(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Glyphs.Monitor, null, Modifier.size(24.dp), tint = Soft)
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text("Connect to one computer", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Text)
+                    Text("Without a group, with its own code.", Modifier.padding(top = 4.dp), fontSize = 13.sp, color = Muted)
+                }
+                Icon(Glyphs.ChevronRight, null, Modifier.size(18.dp), tint = Muted)
+            }
+            Box(Modifier.padding(top = 20.dp)) { UpdateButton() }
         }
         ui.message?.let { Toast(it, Modifier.align(Alignment.BottomCenter)) }
     }
 }
 
+/** A desktop, a laptop and this phone, joined: light travels along the links. */
 @Composable
-private fun ModeCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, text: String, onClick: () -> Unit) {
+private fun DeviceArt(modifier: Modifier) {
+    val travel by rememberInfiniteTransition(label = "links").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "travel",
+    )
+    BoxWithConstraints(modifier) {
+        val w = maxWidth
+        Canvas(Modifier.fillMaxSize()) {
+            val desktop = Offset(size.width * 0.18f, size.height * 0.28f)
+            val laptop = Offset(size.width * 0.82f, size.height * 0.28f)
+            val phone = Offset(size.width * 0.50f, size.height * 0.80f)
+            for ((i, link) in listOf(desktop to laptop, desktop to phone, laptop to phone).withIndex()) {
+                drawLine(Track, link.first, link.second, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                val t = (travel + i / 3f) % 1f
+                drawCircle(Green, 3.dp.toPx(), Offset(link.first.x + (link.second.x - link.first.x) * t, link.first.y + (link.second.y - link.first.y) * t))
+            }
+        }
+        @Composable
+        fun node(icon: androidx.compose.ui.graphics.vector.ImageVector, x: Float, y: Float, size: Int) {
+            Box(
+                Modifier.offset(x = w * x - (size / 2).dp, y = maxHeight * y - (size / 2).dp).size(size.dp)
+                    .clip(RoundedCornerShape((size / 3).dp)).background(Raised).border(1.dp, Line, RoundedCornerShape((size / 3).dp)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(icon, null, Modifier.size((size / 2).dp), tint = Text) }
+        }
+        node(Glyphs.Monitor, 0.18f, 0.28f, 68)
+        node(Glyphs.Laptop, 0.82f, 0.28f, 68)
+        node(Glyphs.Phone, 0.50f, 0.80f, 56)
+    }
+}
+
+/** Looking around: rings leave the icon while the search runs. */
+@Composable
+private fun Radar(searching: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector = Glyphs.Wifi) {
+    val wave by rememberInfiniteTransition(label = "radar").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(2200, easing = LinearOutSlowInEasing)), label = "wave",
+    )
+    Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
+        if (searching) Canvas(Modifier.fillMaxSize()) {
+            for (i in 0 until 2) {
+                val t = (wave + i / 2f) % 1f
+                drawCircle(Text.copy(alpha = 0.22f * (1f - t)), size.minDimension / 2 * (0.45f + 0.55f * t), style = Stroke(1.5.dp.toPx()))
+            }
+        }
+        Box(Modifier.size(64.dp).clip(CircleShape).background(Raised).border(1.dp, Line, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(28.dp), tint = Text)
+        }
+    }
+}
+
+/** Back, then what this screen is for, centred: one thing per screen. */
+@Composable
+private fun ScreenTitle(title: String, text: String) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp, color = Text, textAlign = TextAlign.Center)
+        Text(text, Modifier.padding(top = 8.dp, start = 8.dp, end = 8.dp), fontSize = 15.sp, lineHeight = 21.sp, color = Muted, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun BackButton() {
+    Box(Modifier.fillMaxWidth()) {
+        Text("‹ Back", Modifier.clip(RoundedCornerShape(12.dp)).clickable { Remote.forget() }.padding(horizontal = 8.dp, vertical = 12.dp), fontSize = 15.sp, color = Soft)
+    }
+}
+
+/** A group (or a computer) that can be chosen: its name large, what is in it below. */
+@Composable
+private fun PickRow(name: String, computers: List<String>, chosen: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Raised).border(1.dp, Line, RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(18.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(if (chosen) Raised else Card)
+            .border(1.dp, if (chosen) Text else Line, RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Ground), contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(24.dp), tint = Text)
+        Column(Modifier.weight(1f)) {
+            Text(name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Text)
+            Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                for (pc in computers) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Glyphs.Monitor, null, Modifier.size(14.dp), tint = Muted)
+                    Text(pc, Modifier.padding(start = 6.dp), fontSize = 13.sp, color = Muted)
+                }
+            }
         }
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Text)
-            Text(text, Modifier.padding(top = 4.dp), fontSize = 13.sp, lineHeight = 18.sp, color = Muted)
-        }
-        Icon(Glyphs.ChevronRight, null, Modifier.size(18.dp), tint = Muted)
+        if (chosen) Icon(Glyphs.Check, "Chosen", Modifier.size(20.dp), tint = Green)
     }
 }
 
 @Composable
 private fun UpdateButton() {
+    // A small outlined pill: an action to see, apart from the screen's own ones.
     val update by com.greypaulino.switchmonitor.data.Updates.state.collectAsState()
     val available = update.step == com.greypaulino.switchmonitor.data.Updates.Step.Available
-    TextButton(onClick = { com.greypaulino.switchmonitor.data.Updates.openDialog() }) {
-        Text(if (available) "Update available: ${update.latest}" else "Check for updates (${update.current})", color = if (available) Green else Soft)
+    Row(
+        Modifier.clip(CircleShape).border(1.dp, if (available) Green else Line, CircleShape)
+            .clickable { com.greypaulino.switchmonitor.data.Updates.openDialog() }.padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Glyphs.Refresh, null, Modifier.size(14.dp), tint = if (available) Green else Muted)
+        Text(
+            if (available) "Update to ${update.latest}" else "Check for updates · ${update.current}",
+            Modifier.padding(start = 8.dp), fontSize = 13.sp, color = if (available) Green else Soft,
+        )
+    }
+}
+
+/** A full-width action: the main one filled, the others outlined. */
+@Composable
+private fun ActionButton(
+    text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, filled: Boolean = false, enabled: Boolean = true,
+    tint: Color = com.greypaulino.switchmonitor.ui.theme.Text, onClick: () -> Unit,
+) {
+    val color = if (filled) Ink else tint
+    Row(
+        Modifier.fillMaxWidth().height(54.dp).graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (filled) com.greypaulino.switchmonitor.ui.theme.Text else Color.Transparent)
+            .border(1.dp, if (filled) Color.Transparent else Line, RoundedCornerShape(18.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = color)
+        Text(text, Modifier.padding(start = 10.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = color)
     }
 }
 
@@ -132,84 +268,72 @@ private fun UpdateButton() {
 @Composable
 fun JoinGroupScreen(ui: RemoteUi) {
     var code by rememberSaveable { mutableStateOf("") }
-    // One computer on the Wi-Fi: no need to pick it.
+    // Only groups are listed: a computer that says no group name is not one.
+    val groups = ui.found.filter { it.group.isNotBlank() }.groupBy { it.group }
+    // One group on the Wi-Fi: no need to pick it.
     LaunchedEffect(ui.found, ui.host) {
-        if (ui.host == null && ui.found.size == 1) ui.found.first().let { Remote.choose(it.host, it.port, it.name, viaGroup = true) }
+        if (ui.host == null && groups.size == 1) groups.values.first().first().let { Remote.choose(it.host, it.port, it.name, viaGroup = true) }
     }
     val picked = ui.found.firstOrNull { it.host == ui.host }
     Box(Modifier.fillMaxSize().background(Ground)) {
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            TextButton(onClick = { Remote.forget() }) { Text("‹ Back", color = Soft) }
-            Column(Modifier.padding(horizontal = 4.dp)) {
-                Text("Join a group", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Text)
-                Text(
-                    "On a computer of your group open SwitchMonitor › Settings › Devices › My devices. Type the 6-digit code it shows, then allow this phone there.",
-                    Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 21.sp, color = Muted,
+            BackButton()
+            if (ui.host == null) {
+                Radar(ui.searching)
+                ScreenTitle(
+                    if (groups.isEmpty()) (if (ui.searching) "Looking for groups" else "No group found") else "Choose your group",
+                    if (groups.isEmpty()) "On a computer, name your group in SwitchMonitor › Settings › Devices. Same Wi-Fi as this phone." else "These answer on this Wi-Fi.",
+                )
+            } else {
+                ScreenTitle(
+                    picked?.group?.ifBlank { null } ?: picked?.name ?: ui.computer ?: "Join a group",
+                    "On a computer of the group open Settings › Devices › My devices and type its 6-digit code here.",
                 )
             }
-            Panel(padding = Pad) {
-                Row(Modifier.padding(start = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Glyphs.Wifi, null, Modifier.size(16.dp), tint = Muted)
-                    Text("Computer that shows the code", Modifier.weight(1f).padding(start = 8.dp), fontSize = 13.sp, color = Muted)
-                    if (ui.searching) CircularProgressIndicator(Modifier.size(16.dp), color = Muted, strokeWidth = 2.dp)
-                    else Icon(Glyphs.Refresh, "Search again", Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).clickable { Remote.search() }.padding(7.dp), tint = Soft)
-                }
-                if (ui.found.isEmpty()) {
-                    Text(if (ui.searching) "Searching…" else "No computer answered. Is SwitchMonitor open with Phone turned on, on this Wi-Fi?", Modifier.padding(4.dp), fontSize = 14.sp, color = Soft)
-                } else {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (pc in ui.found) Chip(pc.name, selected = pc.host == ui.host, icon = Glyphs.Monitor) {
-                            code = ""
-                            Remote.choose(pc.host, pc.port, pc.name, viaGroup = true)
-                        }
-                    }
-                }
+            for ((name, computers) in groups) PickRow(name, computers.map { it.name }, chosen = computers.any { it.host == ui.host }) {
+                code = ""
+                computers.first().let { Remote.choose(it.host, it.port, it.name, viaGroup = true) }
             }
-            Panel {
-                Text("Code of My devices", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Text)
-                val ready = ui.ready && picked != null || ui.ready && ui.host != null
+            if (ui.host == null) ActionButton("Search again", Glyphs.Refresh, enabled = !ui.searching) { Remote.search() }
+            if (ui.host != null) Panel {
+                val ready = ui.ready
                 CodeEntry(code, enabled = ready && !ui.enrolling, onCode = { typed ->
                     code = typed
                     if (typed.length == 6 && ready && !ui.enrolling) Remote.enroll(typed)
                 })
-                if (!ready) {
-                    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (ui.host != null) CircularProgressIndicator(Modifier.size(16.dp), color = Muted, strokeWidth = 2.dp)
-                        Text(
-                            if (ui.host != null) "Connecting to ${picked?.name ?: ui.computer ?: ui.host}…" else "Pick the computer that shows the code.",
-                            Modifier.padding(start = if (ui.host != null) 10.dp else 0.dp), fontSize = 13.sp, color = Muted,
-                        )
-                    }
-                }
-                if (ui.verification.isNotEmpty() && ready) {
-                    // The computer shows this same number when it asks to allow this phone: if it differs, somebody is in between.
-                    Text("Verification number", Modifier.padding(top = 16.dp), fontSize = 12.sp, color = Muted)
-                    Text(ui.verification, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Text)
-                    Text("The computer shows the same number when it asks to allow this phone. If it differs, do not allow it.", fontSize = 12.sp, color = Muted)
-                }
+                if (!ready) Waiting("Connecting to ${picked?.name ?: ui.computer ?: ui.host}…")
+                if (ui.verification.isNotEmpty() && ready) Verification(ui.verification)
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = { if (code.length == 6) Remote.enroll(code) }, enabled = code.length == 6 && ready && !ui.enrolling,
                     colors = ButtonDefaults.buttonColors(containerColor = Text, contentColor = Ink),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) { Text("Add this phone", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-                if (ui.enrolling) {
-                    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(16.dp), color = Muted, strokeWidth = 2.dp)
-                        Text("Waiting for the computer to allow it…", Modifier.padding(start = 10.dp), fontSize = 13.sp, color = Muted)
-                    }
-                }
-                Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Glyphs.Check, null, Modifier.size(14.dp), tint = Green)
-                    Text("The code changes every 30 seconds, and the computer asks its owner to allow this phone.", Modifier.padding(start = 6.dp), fontSize = 12.sp, color = Muted)
-                }
+                if (ui.enrolling) Waiting("Allow this phone on the computer…")
             }
         }
         ui.message?.let { Toast(it, Modifier.align(Alignment.BottomCenter)) }
     }
+}
+
+@Composable
+private fun Waiting(text: String) {
+    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(16.dp), color = Muted, strokeWidth = 2.dp)
+        Text(text, Modifier.padding(start = 10.dp), fontSize = 13.sp, color = Muted)
+    }
+}
+
+/** The computer shows this same number when it asks to allow this phone: if it differs, somebody is in between. */
+@Composable
+private fun Verification(number: String) {
+    Text("Verification number", Modifier.padding(top = 16.dp), fontSize = 12.sp, color = Muted)
+    Text(number, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Text)
+    Text("The computer shows the same number. If it differs, do not allow it.", fontSize = 12.sp, color = Muted)
 }
 
 // ---- One computer, paired by code ----
@@ -218,38 +342,31 @@ fun JoinGroupScreen(ui: RemoteUi) {
 fun ConnectScreen(ui: RemoteUi) {
     Box(Modifier.fillMaxSize().background(Ground)) {
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            TextButton(onClick = { Remote.forget() }) { Text("‹ Back", color = Soft) }
-            Column(Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
-                Text(
-                    when (ui.phase) {
-                        Phase.NeedCode -> "Pair this phone"
-                        Phase.Connecting, Phase.Offline -> ui.computer ?: ui.host ?: "Connecting"
-                        else -> "Connect to one computer"
-                    },
-                    fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Text,
-                )
-                Text(
-                    when (ui.phase) {
-                        Phase.NeedCode -> "On the computer: SwitchMonitor › Settings › Devices › Phone › Pair a phone. Type the 6-digit code it shows; it lasts 2 minutes."
-                        Phase.Connecting -> "Connecting…"
-                        Phase.Offline -> "Can't reach it right now. Check that the computer is on, SwitchMonitor is open with Phone turned on, and this phone is on the same Wi-Fi. Trying again…"
-                        else -> "Your phone and the computer need to be on the same Wi-Fi, with Phone turned on in SwitchMonitor › Settings."
-                    },
-                    Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 21.sp, color = Muted,
-                )
-            }
-            when (ui.phase) {
-                Phase.NeedCode -> CodePanel(ui)
-                Phase.Connecting, Phase.Offline -> {
-                    if (ui.phase == Phase.Connecting) CircularProgressIndicator(Modifier.padding(start = 8.dp).size(28.dp), color = Text, strokeWidth = 3.dp)
-                    TextButton(onClick = { Remote.chooseMode("computer") }) { Text("Choose another computer", color = Soft) }
-                }
+            BackButton()
+            val finding = ui.phase != Phase.NeedCode && ui.phase != Phase.Connecting && ui.phase != Phase.Offline
+            if (ui.phase != Phase.NeedCode) Radar(ui.searching || ui.phase == Phase.Connecting || ui.phase == Phase.Offline, Glyphs.Monitor)
+            ScreenTitle(
+                when (ui.phase) {
+                    Phase.NeedCode -> "Pair with ${ui.computer ?: "the computer"}"
+                    Phase.Connecting, Phase.Offline -> ui.computer ?: ui.host ?: "Connecting"
+                    else -> "Choose a computer"
+                },
+                when (ui.phase) {
+                    Phase.NeedCode -> "On the computer: Settings › Devices › Phone › Pair a phone. Type the code it shows; it lasts 2 minutes."
+                    Phase.Connecting -> "Connecting…"
+                    Phase.Offline -> "It does not answer. Check it is on, SwitchMonitor is open with Phone turned on, and both are on this Wi-Fi."
+                    else -> "Same Wi-Fi, with Phone turned on in SwitchMonitor › Settings."
+                },
+            )
+            when {
+                ui.phase == Phase.NeedCode -> CodePanel(ui)
+                !finding -> TextButton(onClick = { Remote.chooseMode("computer") }) { Text("Choose another computer", color = Soft) }
                 else -> FindPanel(ui)
             }
-            UpdateButton()
         }
         ui.message?.let { Toast(it, Modifier.align(Alignment.BottomCenter)) }
     }
@@ -268,20 +385,11 @@ fun GroupOfflineScreen(ui: RemoteUi) {
             Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(Modifier.fillMaxWidth().padding(top = 36.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(84.dp).clip(RoundedCornerShape(26.dp)).background(Raised).border(1.dp, Line, RoundedCornerShape(26.dp)), contentAlignment = Alignment.Center) {
-                    Icon(Glyphs.Wifi, null, Modifier.size(38.dp), tint = Muted)
+            Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Radar(true)
+                Box(Modifier.padding(top = 10.dp)) {
+                    ScreenTitle(ui.groupName.ifBlank { "Your group" }, "No computer is connected. The controls open by themselves when one appears.")
                 }
-                Text("My devices", Modifier.padding(top = 22.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Text)
-                Text("No computer of your group is connected.", Modifier.padding(top = 6.dp), fontSize = 16.sp, color = Soft, textAlign = TextAlign.Center)
-                Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(15.dp), color = Muted, strokeWidth = 2.dp)
-                    Text("Looking for them on this Wi-Fi…", Modifier.padding(start = 10.dp), fontSize = 14.sp, color = Muted)
-                }
-                Text(
-                    "Turn on a computer with SwitchMonitor open and Phone enabled. When one appears, the controls open by themselves.",
-                    Modifier.padding(top = 14.dp, start = 12.dp, end = 12.dp), fontSize = 14.sp, lineHeight = 20.sp, color = Muted, textAlign = TextAlign.Center,
-                )
             }
             if (ui.group.isNotEmpty()) {
                 Panel(padding = Pad) {
@@ -295,14 +403,12 @@ fun GroupOfflineScreen(ui: RemoteUi) {
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                TextButton(onClick = { Remote.search() }, enabled = !ui.searching) { Text("Search again", color = Soft) }
-                TextButton(onClick = { Remote.forget() }) { Text("Change how I connect", color = Soft) }
+            Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ActionButton(if (ui.searching) "Searching…" else "Search again", Glyphs.Refresh, filled = true, enabled = !ui.searching) { Remote.search() }
+                ActionButton("Change how I connect", Glyphs.Swap) { Remote.forget() }
+                ActionButton("Leave the group", Glyphs.Close, tint = Warn) { confirmLeave = true }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                TextButton(onClick = { confirmLeave = true }) { Text("Leave the group on this phone", color = Soft) }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { UpdateButton() }
+            Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) { UpdateButton() }
         }
         ui.message?.let { Toast(it, Modifier.align(Alignment.BottomCenter)) }
     }

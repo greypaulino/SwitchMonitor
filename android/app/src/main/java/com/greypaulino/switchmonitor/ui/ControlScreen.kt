@@ -1,5 +1,18 @@
 package com.greypaulino.switchmonitor.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +50,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,33 +98,71 @@ import kotlin.math.roundToInt
 fun ControlScreen(ui: RemoteUi, state: PcState?, live: Boolean = true) {
     val dim by androidx.compose.animation.core.animateFloatAsState(if (live) 1f else 0.55f, label = "dim")
     // The app is the whole group's, not one computer's: its name is "My devices", and the mouse has its own tab.
-    val title = if (ui.groupMode) "My devices" else state?.computer?.ifBlank { null } ?: ui.computer ?: ui.host ?: "Computer"
-    Column(Modifier.fillMaxSize().background(Ground).safeDrawingPadding()) {
+    val title = if (ui.groupMode) "SwitchMonitor" else state?.computer?.ifBlank { null } ?: ui.computer ?: ui.host ?: "Computer"
+    // Picking a computer shows only what is its own; left alone for a while, the whole group comes back.
+    var picked by remember { mutableStateOf<String?>(null) }
+    val touched = remember { LongArray(1) }
+    val filter = picked?.takeIf { ui.groupMode && it in ui.available }
+    LaunchedEffect(picked) {
+        touched[0] = android.os.SystemClock.elapsedRealtime()
+        while (picked != null) {
+            delay(200)
+            if (android.os.SystemClock.elapsedRealtime() - touched[0] > FILTER_IDLE) picked = null
+        }
+    }
+    // Filtered: what that computer sees. The picture modes wait for a display of its own, or one touched here.
+    // The main-display button belongs to one computer: in the view of all of them it says nothing, so it is not there.
+    val everyone = ui.groupMode && ui.available.size > 1
+    val shownState = if (state == null) null else if (filter == null) {
+        if (!everyone) state else state.copy(displays = state.displays.map { it.copy(main = false, canBeMain = false) })
+    } else {
+        val selected = state.displays.firstOrNull { it.selected }
+        val modesFit = selected != null && (selected.owner == filter || selected.id == tappedRow.value)
+        // That computer's own displays on top, the other computers' below.
+        state.copy(displays = state.displays.filter { filter in it.seenBy }.sortedBy { it.owner != filter }.map { d ->
+            // Another computer's display: this one cannot make it its main display.
+            if (d.owner == filter) d else d.copy(remoteOf = ui.group.firstOrNull { it.deviceId == d.owner }?.name ?: "another computer", main = false, canBeMain = false)
+        }, modes = state.modes.takeIf { modesFit })
+    }
+    Column(
+        Modifier.fillMaxSize().background(Ground).safeDrawingPadding().pointerInput(Unit) {
+            awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); touched[0] = android.os.SystemClock.elapsedRealtime() } }
+        },
+    ) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (controlTab == 0) {
                 Column(
                     Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
+                        // A tap on nothing in particular (no button or slider takes it) goes back to every computer.
+                        .pointerInput(Unit) { detectTapGestures { picked = null } }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Header(title, if (ui.groupMode) null else ui.host, ui.phase, ui)
+                    if (ui.groupMode && ui.available.isNotEmpty()) DeviceFilter(ui, filter) { id ->
+                        picked = if (picked == id) null else id
+                        tappedRow.value = null
+                    }
                     if (state == null) SkeletonPanels()
                     else Column(Modifier.graphicsLayer { alpha = dim }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        val state = shownState ?: state
                         BrightnessPanel(state)
                         // Volume follows the selected display, like the picture modes do. While (re)connecting: a placeholder the
                         // same height so nothing below moves.
                         if (state.volume != null) VolumePanel(state.volume, state.volumeFor) else if (!live) VolumeBone()
                         ProfilesPanel(state)
-                        for (display in state.displays.filter { it.on && it.inputs.isNotEmpty() }) InputsPanel(display)
+                        for (display in state.displays.filter { it.on && it.inputs.isNotEmpty() && (filter == null || it.owner == filter) }) InputsPanel(display)
                     }
                     Spacer(Modifier.height(8.dp))
                 }
             } else if (controlTab == 1) {
                 TouchpadScreen(ui)
-            } else {
+            } else if (controlTab == 2) {
                 RemoteScreen(ui)
+            } else {
+                ShareScreen(ui)
             }
             ui.message?.let { Toast(it, Modifier.align(Alignment.BottomCenter)) }
         }
@@ -118,8 +170,14 @@ fun ControlScreen(ui: RemoteUi, state: PcState?, live: Boolean = true) {
     }
 }
 
-/** 0 = the controls, 1 = the mouse and keyboard. Kept outside the screen so it survives a reconnection. */
+/** 0 = the controls, 1 = the mouse and keyboard, 2 = Remote, 3 = Screen (this phone's screen on a computer). Kept outside the screen so it survives a reconnection. */
 private var controlTab by mutableIntStateOf(0)
+
+/** Opens the Screen tab with [device] picked as where to show this phone (a computer asked for it). */
+internal fun showShareScreen(device: String) {
+    pickShareTarget(device)
+    controlTab = 3
+}
 
 @Composable
 private fun TabBar() {
@@ -127,7 +185,7 @@ private fun TabBar() {
         Modifier.fillMaxWidth().background(Ground).border(1.dp, Line).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        for ((i, tab) in listOf("Controls" to Glyphs.Sun, "Mouse" to Glyphs.Mouse, "Remote" to Glyphs.Remote).withIndex()) {
+        for ((i, tab) in listOf("Controls" to Glyphs.Sun, "Mouse" to Glyphs.Mouse, "Remote" to Glyphs.Remote, "Screen" to Glyphs.Display).withIndex()) {
             val on = controlTab == i
             Column(
                 Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(14.dp))
@@ -248,12 +306,34 @@ private fun Header(computer: String, host: String?, phase: com.greypaulino.switc
                 Text(status, Modifier.padding(start = 6.dp), fontSize = 13.sp, color = Muted)
             }
         }
+        val locationAsk = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
+        ) { granted -> if (granted[android.Manifest.permission.ACCESS_FINE_LOCATION] == true) Remote.setPresence(true) }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Glyphs.More, "Menu", tint = Text) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Raised) {
                 if (host != null) DropdownMenuItem(
                     text = { Text("Address: $host", color = Muted) }, onClick = { menu = false }, enabled = false,
                     leadingIcon = { Icon(Glyphs.Wifi, null, Modifier.size(20.dp), tint = Muted) },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (ui.screen) "Computers set this brightness: on" else "Computers set this brightness: off") },
+                    onClick = { menu = false; Remote.setScreenShare(!ui.screen) },
+                    leadingIcon = { Icon(if (ui.screen) Glyphs.Check else Glyphs.Sun, null, Modifier.size(20.dp), tint = if (ui.screen) Green else Text) },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (ui.screenAuto) "Turn on with spacedesk: yes" else "Turn on with spacedesk: no") },
+                    onClick = { menu = false; Remote.setScreenAuto(!ui.screenAuto) },
+                    leadingIcon = { Icon(if (ui.screenAuto) Glyphs.Check else Glyphs.Monitor, null, Modifier.size(20.dp), tint = if (ui.screenAuto) Green else Text) },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (ui.presence) "Presence: on" else "Presence: off") },
+                    onClick = {
+                        menu = false
+                        if (ui.presence) Remote.setPresence(false)
+                        else locationAsk.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
+                    },
+                    leadingIcon = { Icon(if (ui.presence) Glyphs.Check else Glyphs.Wifi, null, Modifier.size(20.dp), tint = if (ui.presence) Green else Text) },
                 )
                 DropdownMenuItem(
                     text = { Text(if (ui.clipboard) "Shared clipboard: on" else "Shared clipboard: off") },
@@ -330,9 +410,13 @@ private fun BrightnessPanel(state: PcState) {
         // Linking works within a computer: its displays share one slider, the other computers' displays keep their own.
         val together = if (state.linkOwner.isEmpty()) shown else shown.filter { it.owner == state.linkOwner }
         if (state.linked && together.size > 1) {
+            // A shared slider of another computer's displays goes below the ones that are not another's.
+            val others = shown.filter { it !in together }
+            val above = if (together.all { it.remoteOf != null }) others.filter { it.remoteOf == null } else emptyList()
+            for (display in above) key(display.owner, display.key) { DisplayRow(display) }
             LinkedBox(together)
-            for (display in shown.filter { it !in together }) DisplayRow(display)
-        } else for (display in shown) DisplayRow(display)
+            for (display in others.filter { it !in above }) key(display.owner, display.key) { DisplayRow(display) }
+        } else for (display in shown) key(display.owner, display.key) { Folding(display.arrival != null && !display.away, display.leaving) { DisplayRow(display) } }
     }
 }
 
@@ -352,16 +436,44 @@ internal fun LinkButton(linked: Boolean) {
     }
 }
 
+private const val FILTER_IDLE = 3_000L
+
+/** The display last touched: while filtering by computer, only that one (or the computer's own) brings its picture modes. */
+private val tappedRow = mutableStateOf<String?>(null)
+
+/** The computers of the group under the app's name: picking one shows only what is its own. */
+@Composable
+private fun DeviceFilter(ui: RemoteUi, chosen: String?, onPick: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (pc in ui.group.filter { it.deviceId in ui.available }) {
+            Chip(pc.name, selected = pc.deviceId == chosen, icon = if (ui.available[pc.deviceId] == true) Glyphs.Laptop else Glyphs.Monitor) { onPick(pc.deviceId) }
+        }
+    }
+}
+
+/** A row of a computer that arrives makes its room smoothly; one that leaves folds it away; any other is simply there. */
+@Composable
+private fun Folding(arriving: Boolean, leaving: Boolean, row: @Composable () -> Unit) {
+    val shown = remember { MutableTransitionState(!arriving) }
+    shown.targetState = !leaving
+    AnimatedVisibility(
+        shown, enter = expandVertically(tween(520)) + fadeIn(tween(520, delayMillis = 120)),
+        exit = fadeOut(tween(280)) + shrinkVertically(tween(360, delayMillis = 60)),
+    ) { row() }
+}
+
 /** One display with its own slider (not linked). */
 @Composable
 private fun DisplayRow(display: Display) {
     val level = remember(display.id) { mutableFloatStateOf((display.brightness ?: 0).toFloat()) }
+    val strength by animateFloatAsState(if (display.away) 0.45f else 1f, tween(450), label = "away")
     Column(
         Modifier
             .fillMaxWidth()
+            .graphicsLayer { alpha = strength }
             .clip(RoundedCornerShape(16.dp))
             .background(if (display.selected) Raised else Color.Transparent)
-            .clickable(enabled = !display.selected) { Remote.select(display.id) }
+            .clickable(enabled = !display.away) { tappedRow.value = display.id; Remote.select(display.id) }
             .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
     ) {
         DisplayLine(display, lit = display.selected, value = if (display.ready) "${level.floatValue.roundToInt()}%" else "…")
@@ -373,7 +485,7 @@ private fun DisplayRow(display: Display) {
 /** Linked, like the desktop panel: every display's name (green) in one box and a single slider they all follow. */
 @Composable
 private fun LinkedBox(displays: List<Display>) {
-    val lead = displays.firstOrNull { it.ready } ?: displays.first()
+    val lead = displays.firstOrNull { it.ready && !it.away } ?: displays.first()
     val level = remember(lead.id) { mutableFloatStateOf((lead.brightness ?: 0).toFloat()) }
     Column(
         Modifier
@@ -384,7 +496,14 @@ private fun LinkedBox(displays: List<Display>) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         displays.forEachIndexed { i, d ->
-            DisplayLine(d, lit = true, value = if (i == 0) (if (lead.ready) "${level.floatValue.roundToInt()}%" else "…") else "")
+            key(d.owner, d.key) {
+                Folding(d.arrival != null && !d.away, d.leaving) {
+                    val strength by animateFloatAsState(if (d.away) 0.45f else 1f, tween(450), label = "away")
+                    Box(Modifier.graphicsLayer { alpha = strength }.clickable(enabled = !d.away) { tappedRow.value = d.id; Remote.select(d.id) }) {
+                        DisplayLine(d, lit = !d.away, value = if (i == 0) (if (lead.ready) "${level.floatValue.roundToInt()}%" else "…") else "")
+                    }
+                }
+            }
         }
         if (lead.ready) BrightnessSlider(lead, level) else SliderBone()
     }
@@ -432,8 +551,13 @@ internal fun DisplayLine(display: Display, lit: Boolean, value: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (lit) Green else Color(0xFF5A5A5A)))
         Icon(if (display.isLaptop) Glyphs.Laptop else Glyphs.Monitor, null, Modifier.padding(start = 10.dp).size(18.dp), tint = Muted)
-        Text(display.name, Modifier.weight(1f).padding(start = 10.dp), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Text,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+            Crossfade(display.arrival, animationSpec = tween(700), label = "name") { arrival ->
+                Text(arrival ?: display.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (arrival != null && !display.away) Green else Text,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            display.remoteOf?.let { Text("Remote · $it", fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
         if (display.main || display.canBeMain) {
             val on = display.main
             Box(

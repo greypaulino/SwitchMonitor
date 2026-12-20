@@ -327,6 +327,7 @@
                         <RadioButton Style="{StaticResource NavTab}" Content="Profiles" Tag="&#xE8EC;" IsChecked="{Binding IsProfilesTab, Mode=TwoWay}" />
                         <RadioButton Style="{StaticResource NavTab}" Content="Shortcuts" Tag="&#xE765;" IsChecked="{Binding IsShortcutsTab, Mode=TwoWay}" />
                         <RadioButton Style="{StaticResource NavTab}" Content="Apps" Tag="&#xE71D;" IsChecked="{Binding IsAppsTab, Mode=TwoWay}" />
+                        <RadioButton Style="{StaticResource NavTab}" Content="Presence" Tag="&#xE805;" IsChecked="{Binding IsPresenceTab, Mode=TwoWay}" />
                     </StackPanel>
                 </Grid>
             </Border>
@@ -449,7 +450,7 @@
                             <StackPanel VerticalAlignment="Center">
                                 <DockPanel>
                                     <Border DockPanel.Dock="Left" Background="#26FFFFFF" CornerRadius="5" Padding="5,1" Margin="0,0,7,0" VerticalAlignment="Center"
-                                            Visibility="{Binding IsRemote, Converter={StaticResource BoolToVisibility}}" ToolTip="On another computer">
+                                            Visibility="{Binding ShowsRemote, Converter={StaticResource BoolToVisibility}}" ToolTip="On another computer">
                                         <TextBlock Text="REMOTE" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" />
                                     </Border>
                                     <TextBlock x:Name="Title" Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
@@ -1723,6 +1724,9 @@
         <app:AppsView Grid.Row="3" DataContext="{Binding AppsTab}"
                       Visibility="{Binding DataContext.IsAppsTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}" />
 
+        <app:PresenceView Grid.Row="3" DataContext="{Binding Phone.Presence}"
+                          Visibility="{Binding DataContext.IsPresenceTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}" />
+
         <!-- Shortcuts view (global shortcuts are paused while it is shown): one card per category -->
         <Grid x:Name="ShortcutsView" Grid.Row="3" DataContext="{Binding ShortcutEditor}"
               Visibility="{Binding DataContext.IsShortcutsTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
@@ -2336,11 +2340,25 @@
                                         ToolTip="Type the code another computer of yours shows, and join its group" />
                                 <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center"><TextBlock Text="&#xE716;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" /></Border>
                                 <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Your computers and phones, in one group" FontWeight="SemiBold" FontSize="14" />
+                                    <TextBlock Text="{Binding GroupTitle}" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Style="{StaticResource Hint}" Margin="0,3,0,0" TextWrapping="Wrap" Text="{Binding GroupStatus}" />
                                 </StackPanel>
                             </DockPanel>
-                            <Border Margin="0,12,0,0" Padding="14,10" CornerRadius="12" Background="{StaticResource RaisedBrush}">
+                            <!-- A group needs a name: it is what phones see when they look for one to join -->
+                            <Border Margin="0,12,0,0" Padding="14,10" CornerRadius="12" Background="{StaticResource RaisedBrush}"
+                                    Visibility="{Binding NeedsGroupName, Converter={StaticResource BoolToVisibility}}">
+                                <StackPanel>
+                                    <TextBlock Text="Name your group to let devices join it" Style="{StaticResource Hint}" />
+                                    <DockPanel Margin="0,8,0,0">
+                                        <Button DockPanel.Dock="Right" Content="{Binding SaveGroupNameText}" Command="{Binding SaveGroupNameCommand}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                        <TextBox Text="{Binding NewGroupName, UpdateSourceTrigger=PropertyChanged}" MaxLength="40" VerticalContentAlignment="Center" AutomationProperties.Name="Group name">
+                                            <TextBox.InputBindings><KeyBinding Key="Return" Command="{Binding SaveGroupNameCommand}" /></TextBox.InputBindings>
+                                        </TextBox>
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Margin="0,12,0,0" Padding="14,10" CornerRadius="12" Background="{StaticResource RaisedBrush}"
+                                    Visibility="{Binding HasGroupName, Converter={StaticResource BoolToVisibility}}">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Content="Copy setup key" Command="{Binding CopyKeyCommand}" Style="{StaticResource QuietButton}"
                                             VerticalAlignment="Center" ToolTip="For an authenticator app: it then shows the same code" />

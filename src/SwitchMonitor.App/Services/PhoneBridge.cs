@@ -39,9 +39,11 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         this.panel = panel;
         this.log = log;
         dispatcher = Dispatcher.CurrentDispatcher;
+        Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
         store = new PhoneStore();
         Eco = new Ecosystem();
         Task.Run(CheckFirewall);
+        Presence = new PresenceViewModel(main, log) { SendLocate = LocateAsync, Phones = () => ScreenPhones().Select(p => p.Id).ToArray() };
         server = new RemoteServer(store, this, log, ecosystem: Eco) { Enrolling = AskToAdmit, AllowUnencryptedPage = main.Settings.PhoneWebPage };
         _ = ActiveMedia.PrimeAsync();
         push = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => _ = PushIfChangedAsync(), dispatcher);
@@ -347,8 +349,13 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
     public async Task<JsonObject> DeviceRequestAsync(JsonElement message)
     {
         string key = message.TryGetProperty("device", out var d) ? d.GetString() ?? "" : "";
-        var device = await dispatcher.InvokeAsync(() => main.Monitors.FirstOrDefault(m => !m.IsRemote && m.Device.Key == key)?.Device);
-        return await Task.Run(() => DeviceHost.Handle(_ => device, message));
+        var monitor = await dispatcher.InvokeAsync(() => main.Monitors.FirstOrDefault(m => !m.IsRemote && m.Device.Key == key));
+        var device = monitor?.Device;
+        var answer = await Task.Run(() => DeviceHost.Handle(_ => device, message));
+        // Another computer moved this display (the chain, say): this computer's own slider follows what was written.
+        if (monitor is not null && (bool?)answer["ok"] == true && message.TryGetProperty("op", out var op) && op.GetString() == "write")
+            _ = dispatcher.InvokeAsync(() => monitor.FollowLevel((byte)message.GetProperty("code").GetInt32(), (uint)message.GetProperty("value").GetInt64()));
+        return answer;
     }
 
     private async Task PushIfChangedAsync()
@@ -419,6 +426,8 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
             ["devices"] = DeviceHost.Inventory(main.Monitors.Where(m => !m.IsRemote && m.IsControllable && m.IsLoaded && !m.IsUnavailable && m.Device.IsActive).Select(m => m.Device), Core.DisplayNames.For,
                 d => main.Monitors.FirstOrDefault(m => ReferenceEquals(m.Device, d)) is { } vm ? main.HomeInput(vm) : null),
             ["linked"] = panel.Linked,
+            ["chain"] = main.Settings.LinkBrightness,
+            ["chainAt"] = main.Settings.LinkBrightnessAt,
             ["canLink"] = panel.HasSeveral,
             ["displays"] = displays,
             ["profiles"] = profiles,
@@ -503,6 +512,208 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
 
     public void ShareEvent(JsonElement message, string deviceId) => main.Share?.OnShare(message, deviceId);
 
+    public void ByeEvent(string deviceId) => main.Peers?.OnBye(deviceId);
+
+    private PhoneMirror? mirror;
+
+    /// <summary>The phones and tablets connected now, whose screen can be asked for.</summary>
+    // The name each phone is sold as ("Redmi 14C"), which it says on connecting; its pairing name otherwise.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> marketNames = new();
+
+    public IReadOnlyList<(string Id, string Name)> ScreenPhones() => server.PhonesOnline.Select(p => (p.Id, marketNames.GetValueOrDefault(p.Id, p.Name))).ToArray();
+
+    /// <summary>Asks a phone to show its screen here. Android makes the person accept on the phone; when they do, the window opens by itself.</summary>
+    /// <summary>Starts or stops the phone locator's alarm on a phone.</summary>
+    public Task<bool> LocateAsync(string phoneId, bool on) =>
+        server.SendToPhoneAsync(phoneId, new JsonObject { ["type"] = "locate", ["on"] = on });
+
+    public async Task OpenScreenAsync(string phoneId, string name)
+    {
+        if (await WindowsHello.ConfirmAsync(Loc.T("Show the screen of your phone on this computer")) is { } refused)
+        {
+            log.Write(LogLevel.Info, $"The screen of \"{name}\" was not asked for: {refused}");
+            main.Report(Loc.T(refused), false);
+            return;
+        }
+        bool sent = await server.SendToPhoneAsync(phoneId, new JsonObject { ["type"] = "mirrorRequest", ["name"] = ComputerName });
+        main.Report(sent ? $"Asked \"{name}\" to share its screen." : $"\"{name}\" is not connected.", sent);
+    }
+
+    public void MirrorEvent(string phoneId, string phoneName, JsonElement message)
+    {
+        if (message.TryGetProperty("type", out var t) && t.GetString() == "mirror")
+        {
+            _ = dispatcher.InvokeAsync(() => mirror?.Close(phoneId));
+            return;
+        }
+        string? what = message.TryGetProperty("type", out var typeProperty) ? typeProperty.GetString() : null;
+        // With Windows locked no phone's screen is shown here.
+        if (locked && what is "mirrorFrame" or "mirrorVideo")
+        {
+            _ = server.SendToPhoneAsync(phoneId, new JsonObject { ["type"] = "mirrorStop" });
+            return;
+        }
+        if (what == "locateStopped") { _ = dispatcher.InvokeAsync(() => Presence.OnLocateStopped(phoneId)); return; }
+        if (what == "mirrorCursor")
+        {
+            string cursor = MirrorFrame.Cursor(message);
+            _ = dispatcher.InvokeAsync(() => mirror?.SetCursor(phoneId, cursor));
+            return;
+        }
+        if (what == "mirrorModel")
+        {
+            if (MirrorFrame.Model(message) is { Length: > 0 } market) marketNames[phoneId] = market;
+            return;
+        }
+        if (what == "mirrorPin")
+        {
+            int count = message.TryGetProperty("count", out var countProperty) && countProperty.TryGetInt32(out int n) ? n : -1;
+            _ = dispatcher.InvokeAsync(() => mirror?.ShowPin(phoneId, count));
+            return;
+        }
+        if (what == "mirrorSwitch")
+        {
+            string to = message.TryGetProperty("to", out var toProperty) ? toProperty.GetString() ?? "" : "";
+            _ = dispatcher.InvokeAsync(() => mirror?.Switching(phoneId, to));
+            return;
+        }
+        if (what == "mirrorNote")
+        {
+            if (MirrorFrame.Note(message) is { Length: > 0 } note) log.Write(LogLevel.Warning, $"Phone \"{phoneName}\": {note}");
+            return;
+        }
+        if (what == "mirrorAudio")
+        {
+            if (!MirrorFrame.TryReadAudio(message, out string audioSession, out int rate, out int channels, out byte[] pcm)) return;
+            _ = dispatcher.InvokeAsync(() => mirror?.Sound(phoneId, audioSession, rate, channels, pcm));
+            return;
+        }
+        if (message.TryGetProperty("type", out var kind) && kind.GetString() == "mirrorVideo")
+        {
+            if (!MirrorFrame.TryReadVideo(message, out string videoSession, out long videoId, out bool key, out int w, out int h, out byte[] video)) return;
+            bool videoControl = MirrorFrame.Controllable(message);
+            string videoLink = MirrorFrame.Link(message);
+            int videoFull = MirrorFrame.Full(message);
+            string videoName = MirrorFrame.Model(message) is { Length: > 0 } videoModel ? videoModel : phoneName;
+            _ = dispatcher.InvokeAsync(() =>
+            {
+                mirror ??= new PhoneMirror(server, dispatcher, log);
+                mirror.NoteLink(phoneId, videoLink);
+                mirror.NoteFull(phoneId, videoFull);
+                mirror.ShowVideo(phoneId, videoName, videoSession, videoId, key, w, h, video, videoControl);
+            });
+            return;
+        }
+        if (!MirrorFrame.TryRead(message, out string session, out long id, out byte[] jpeg)) return;
+        bool control = MirrorFrame.Controllable(message);
+        string link = MirrorFrame.Link(message);
+        string name = MirrorFrame.Model(message) is { Length: > 0 } model ? model : phoneName;
+        _ = dispatcher.InvokeAsync(() =>
+        {
+            mirror ??= new PhoneMirror(server, dispatcher, log);
+            mirror.NoteLink(phoneId, link);
+            mirror.Show(phoneId, name, session, id, jpeg, control);
+        });
+    }
+
+    /// <summary>The Presence section of the window.</summary>
+    public PresenceViewModel Presence { get; }
+
+    public void PresenceEvent(string phoneId, string phoneName, JsonElement message)
+    {
+        if (!message.TryGetProperty("on", out var on) || on.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return;
+        if (!on.GetBoolean())
+        {
+            _ = dispatcher.InvokeAsync(() => Presence.OnOff(phoneId));
+            return;
+        }
+        if (!message.TryGetProperty("aps", out var aps) || aps.ValueKind != JsonValueKind.Object) return;
+        var scan = new Dictionary<string, int>();
+        foreach (var ap in aps.EnumerateObject().Take(16))
+            if (ap.Value.ValueKind == JsonValueKind.Number && ap.Value.TryGetInt32(out int rssi) && rssi is >= -120 and <= 0 && ap.Name.Length <= 32)
+                scan[ap.Name] = rssi;
+        if (scan.Count > 0) _ = dispatcher.InvokeAsync(() => Presence.OnReading(phoneId, scan));
+    }
+
+    // ---- Phones and tablets whose screen brightness is set from here (their video comes from another program) ----
+
+    private readonly Dictionary<string, (ViewModels.MonitorViewModel Monitor, PhoneScreenTransport Transport, int Width, int Height)> screens = [];
+    private bool watchingDisplays;
+
+    /// <summary>Devices that switch their brightness sharing on by themselves when they show spacedesk: their size, and whether they were told.</summary>
+    private readonly Dictionary<string, (int Width, int Height, bool? Said)> watchers = [];
+
+    /// <summary>Which of these devices is a display of this computer right now (spacedesk).</summary>
+    private void PlaceScreens()
+    {
+        var displays = Core.VirtualDisplays.Spacedesk();
+        var taken = new HashSet<string>();
+        bool changed = false;
+        foreach (var id in screens.Keys.Union(watchers.Keys).ToArray())
+        {
+            bool shares = screens.TryGetValue(id, out var screen), watches = watchers.TryGetValue(id, out var watcher);
+            string? display = Core.VirtualDisplays.Of(displays, shares ? screen.Width : watcher.Width, shares ? screen.Height : watcher.Height, taken);
+            if (display is not null) taken.Add(display);
+            if (shares)
+            {
+                changed |= screen.Monitor.AttachedDisplay != display;
+                screen.Monitor.AttachedDisplay = display;
+            }
+            // Said when it changes, and once after each message of the device (to one that is sharing, also a "no":
+            // after a restart it must hear that the spacedesk display is gone).
+            bool used = display is not null;
+            if (watches && watcher.Said != used) Tell(id, used, watcher);
+        }
+        if (!changed) return;
+        // The star may be on this device: its display exists now.
+        main.ApplyPreferredMain();
+        main.MainDisplayChanged();
+    }
+
+    private void Tell(string phoneId, bool used, (int Width, int Height, bool? Said) watcher)
+    {
+        watchers[phoneId] = (watcher.Width, watcher.Height, used);
+        _ = server.SendToPhoneAsync(phoneId, new JsonObject { ["type"] = "screenUse", ["used"] = used });
+    }
+
+    public void ScreenEvent(string phoneId, string phoneName, JsonElement message)
+    {
+        bool on = message.TryGetProperty("on", out var o) && o.ValueKind == JsonValueKind.True;
+        bool auto = message.TryGetProperty("auto", out var a) && a.ValueKind == JsonValueKind.True;
+        int percent = message.TryGetProperty("percent", out var p) && p.TryGetInt32(out int value) ? Math.Clamp(value, 0, 100) : 0;
+        int width = message.TryGetProperty("w", out var w) && w.TryGetInt32(out int wide) ? wide : 0;
+        int height = message.TryGetProperty("h", out var h) && h.TryGetInt32(out int tall) ? tall : 0;
+        dispatcher.InvokeAsync(() =>
+        {
+            if (!watchingDisplays) { watchingDisplays = true; main.DisplaysFound += PlaceScreens; }
+            // Told again from scratch on each message: the device forgets it when a connection drops.
+            if (auto) watchers[phoneId] = (width, height, null); else watchers.Remove(phoneId);
+            if (!on) RemoveScreen(phoneId);
+            else if (screens.TryGetValue(phoneId, out var known))
+            {
+                known.Transport.Told(percent);
+                known.Monitor.FollowOwnerBrightness(percent);
+            }
+            else
+            {
+                var transport = new PhoneScreenTransport(percent, level =>
+                    _ = server.SendToPhoneAsync(phoneId, new JsonObject { ["type"] = "screenSet", ["percent"] = level }));
+                screens[phoneId] = (main.AddRemote(PhoneScreenTransport.Create(phoneId, phoneName, transport)), transport, width, height);
+                main.MarkPreferred();
+            }
+            PlaceScreens();
+        });
+    }
+
+    public void ScreenGone(string phoneId) => dispatcher.InvokeAsync(() => { watchers.Remove(phoneId); RemoveScreen(phoneId); mirror?.Lost(phoneId); });
+
+    private void RemoveScreen(string phoneId)
+    {
+        if (screens.Remove(phoneId, out var screen)) main.RemoveRemote(screen.Monitor);
+    }
+
+    public Task ByeAsync() => server.ByeAsync();
+
     public bool SyncProfiles
     {
         get => main.Settings.SyncProfiles;
@@ -523,6 +734,8 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
 
     /// <summary>A message to every member of the group connected to this computer (phones and computers).</summary>
     public Task SendToMembersAsync(JsonObject message) => server.SendToMembersAsync(message);
+    public Task SendToComputersAsync(JsonObject message) => server.SendToComputersAsync(message);
+    public Task<bool> SendToComputerAsync(string deviceId, JsonObject message) => server.SendToComputerAsync(deviceId, message);
 
     /// <summary>The right-click "Send with SwitchMonitor…" of Windows Explorer.</summary>
     public bool ExplorerMenu
@@ -619,12 +832,12 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
                 return null;
             case "select":
                 if (Row() is not { } chosen) return "Unknown display.";
-                panel.Select(chosen);
+                if (!panel.PanelOpen) panel.Select(chosen);
                 return null;
             case "link":
                 if (Bool("on") is not bool on) return "Missing link value.";
-                if (on && !panel.HasSeveral) return "Linking needs two displays in use.";
-                panel.Linked = on;
+                if (panel.HasSeveral && panel.Linked != on) { panel.Linked = on; main.NotifyLinkedByPhone(); }
+                else if (main.Settings.LinkBrightness != on) main.SwitchGroupLink(on);
                 return null;
             case "profile":
                 string? name = message.TryGetProperty("name", out var n) ? n.GetString() : null;
@@ -683,11 +896,24 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         }
     }
 
+    private volatile bool locked;
+
+    private void OnSession(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+    {
+        if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) locked = false;
+        if (e.Reason != Microsoft.Win32.SessionSwitchReason.SessionLock) return;
+        locked = true;
+        dispatcher.InvokeAsync(() => mirror?.StopAll("Windows was locked"));
+    }
+
     public void Dispose()
     {
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnAddressChanged;
         push.Stop();
         codeClock.Stop();
+        Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession;
+        mirror?.CloseAll();
         server.Dispose();
+        Presence.Dispose();
     }
 }

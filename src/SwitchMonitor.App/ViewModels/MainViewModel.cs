@@ -71,7 +71,7 @@ public sealed class SceneViewModel : ObservableObject
     public System.Windows.Media.Brush EdgeBrush => Icons.Brush(Color, 0.55);
 }
 
-public enum AppTab { Displays, Advanced, Profiles, Shortcuts, Apps, Settings, Learn }
+public enum AppTab { Displays, Advanced, Profiles, Shortcuts, Apps, Presence, Settings, Learn }
 
 public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
 {
@@ -284,12 +284,12 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
     /// </summary>
     public bool ApplyPreferredMain()
     {
-        var seats = Monitors.Select(m => new Core.Displays.DisplaySeat(m.Key, m.Device.Identity.GdiName, m.IsActive)).ToArray();
+        var seats = Monitors.Select(m => new Core.Displays.DisplaySeat(m.Key, m.GdiName, m.IsActive)).ToArray();
         // Windows' own list of displays in the desktop is the reference for "in use".
         var active = Services.MainDisplay.Active;
         seats = seats.Select(s => s with { IsActive = s.IsActive && active.Contains(s.GdiName ?? "", StringComparer.OrdinalIgnoreCase) }).ToArray();
         if (Core.Displays.PreferredMain.Target(Settings.PreferredMain, seats, Services.MainDisplay.Current) is not { } target) return false;
-        var monitor = Monitors.First(m => string.Equals(m.Device.Identity.GdiName, target, StringComparison.OrdinalIgnoreCase));
+        var monitor = Monitors.First(m => string.Equals(m.GdiName, target, StringComparison.OrdinalIgnoreCase));
         try
         {
             Services.MainDisplay.Set(target);
@@ -358,6 +358,7 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
             Raise(nameof(IsProfilesTab));
             Raise(nameof(IsShortcutsTab));
             Raise(nameof(IsAppsTab));
+            Raise(nameof(IsPresenceTab));
             Raise(nameof(IsSettingsTab));
             Raise(nameof(IsLearnTab));
             Raise(nameof(ShowsMonitorList));
@@ -420,6 +421,7 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
     }
 
     public bool IsAppsTab { get => tab == AppTab.Apps; set { if (value) Tab = AppTab.Apps; } }
+    public bool IsPresenceTab { get => tab == AppTab.Presence; set { if (value) Tab = AppTab.Presence; } }
 
     /// <summary>Which program opens on which display of this computer (the Apps tab), and the watch that moves their windows.</summary>
     public AppsViewModel AppsTab { get; }
@@ -602,6 +604,38 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
     /// <summary>Raised when "Return to previous input" may have become available or unavailable.</summary>
     public event Action? InputHistoryChanged;
 
+    /// <summary>The chain (linked brightness) was switched on another computer of the group.</summary>
+    public event Action? LinkedByGroup;
+
+    /// <summary>A phone switched the chain through this computer's panel: said like a switch made on another computer.</summary>
+    public void NotifyLinkedByPhone() => LinkedByGroup?.Invoke();
+
+    /// <summary>Switches the chain for the whole group (the phone's button: also on a computer with a single display).</summary>
+    public void SwitchGroupLink(bool on)
+    {
+        ApplyGroupLink(on, Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Settings.LinkBrightnessAt + 1));
+        Peers?.SendChain();
+    }
+
+    /// <summary>The chain is one for the whole group: the newest switch wins. False when this computer's is as new or newer.</summary>
+    public bool ApplyGroupLink(bool on, long at)
+    {
+        if (at <= Settings.LinkBrightnessAt) return false;
+        bool changed = on != Settings.LinkBrightness;
+        UpdateSettings(Settings with { LinkBrightness = on, LinkBrightnessAt = at }, shortcutsChanged: false);
+        if (changed) LinkedByGroup?.Invoke();
+        return true;
+    }
+
+    /// <summary>A computer of the group came or went: the brightness panel shows it for a moment (the window, in its status line).</summary>
+    public event Action<string, string, bool>? Announced;
+
+    public void Announce(string computer, string message, bool arrived)
+    {
+        Report(message, true);
+        Announced?.Invoke(computer, message, arrived);
+    }
+
     public void Report(string message, bool ok)
     {
         Status = message;
@@ -637,12 +671,24 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
     {
         var monitor = new MonitorViewModel(device, Report, this) { TogglePreferred = TogglePreferred };   // no cover: it would black out THIS screen
         Monitors.Add(monitor);
+        LocalFirst();
         _ = LoadRemoteAsync(monitor);
         return monitor;
     }
 
+    /// <summary>Every list shows this computer's displays on top, then phone and tablet screens, then other computers' displays.</summary>
+    private void LocalFirst()
+    {
+        var wanted = Monitors.OrderBy(m => m.IsPhoneScreen ? 1 : m.IsRemote ? 2 : 0).ToArray();   // stable within each group
+        for (int i = 0; i < wanted.Length; i++)
+            if (Monitors.IndexOf(wanted[i]) is var at && at != i) Monitors.Move(at, i);
+    }
+
     /// <summary>Raised when a remote display has been read: the brightness panel picks up its slider.</summary>
     public event Action? RemoteLoaded;
+
+    /// <summary>Raised when this computer's displays have been searched again.</summary>
+    public event Action? DisplaysFound;
 
     private async Task LoadRemoteAsync(MonitorViewModel monitor)
     {
@@ -679,7 +725,9 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
             int place = 0;
             foreach (var device in devices.OrderByDescending(d => d.IsControllable).ThenByDescending(d => d.Identity.IsPrimary))
                 Monitors.Insert(place++, new MonitorViewModel(device, Report, this) { TogglePreferred = TogglePreferred, TransitionSource = () => DeviceSource is null || CoverInDemo ? Transition : null });
+            LocalFirst();
             Raise(nameof(ShowsSearchSkeleton));
+            DisplaysFound?.Invoke();
             // Panel names from the EDID for built-in screens (Windows display configuration, quick and read-only).
             var summaries = await Task.Run(() => BuiltInProbe.Displays());
             foreach (var monitor in Monitors.Where(m => m.Device.Identity.IsBuiltIn))
@@ -1117,7 +1165,7 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
     public MonitorViewModel? MonitorUnderPointer()
     {
         string? source = Services.PointerMonitor.GdiNameUnderPointer();
-        var found = source is null ? null : Monitors.FirstOrDefault(m => m.IsControllable && string.Equals(m.Device.Identity.GdiName, source, StringComparison.OrdinalIgnoreCase));
+        var found = source is null ? null : Monitors.FirstOrDefault(m => m.IsControllable && string.Equals(m.GdiName, source, StringComparison.OrdinalIgnoreCase));
         if (found is not null) lastPointerKey = found.Key;
         return found;
     }

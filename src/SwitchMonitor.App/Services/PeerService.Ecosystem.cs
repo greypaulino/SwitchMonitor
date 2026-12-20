@@ -42,6 +42,19 @@ public sealed partial class PeerService
     public bool NotInGroup => !InGroup;
     public bool HasMembers => Members.Count > 0;
 
+    /// <summary>The group has no name yet: it must be given one before the code that lets devices in is shown.</summary>
+    public bool NeedsGroupName => Eco is not { GroupName.Length: > 0 };
+    public bool HasGroupName => !NeedsGroupName;
+    public string GroupTitle => Eco is { GroupName.Length: > 0 } eco ? eco.GroupName : Loc.T("Your computers and phones, in one group");
+    public string SaveGroupNameText => Loc.T(InGroup ? "Save name" : "Create group");
+    private string newGroupName = "";
+    public string NewGroupName
+    {
+        get => newGroupName;
+        set { newGroupName = value; Raise(); CommandManager.InvalidateRequerySuggested(); }
+    }
+    public ICommand? SaveGroupNameCommand { get; private set; }
+
     public string GroupStatus => Eco is not { InEcosystem: true } eco
         ? "Not set up yet. Allow a device to join with the code below, or join the group of another computer."
         : eco.Members.Count == 1 ? "Only this computer is in your group. Add a device with the code below, or join another group."
@@ -58,6 +71,8 @@ public sealed partial class PeerService
         JoinGroupCommand = new RelayCommand(_ => _ = JoinGroupAsync());
         LeaveGroupCommand = new RelayCommand(_ => LeaveGroup(), _ => InGroup);
         CopyKeyCommand = new RelayCommand(_ => CopyKey());
+        SaveGroupNameCommand = new RelayCommand(_ => { if (eco.SetGroupName(NewGroupName, DateTimeOffset.UtcNow)) NewGroupName = ""; },
+            _ => !string.IsNullOrWhiteSpace(NewGroupName));
         // A code at once, without waiting for the next 30 seconds (the one on screen stops working).
         NewCodeCommand = new RelayCommand(_ => { eco.NewCode(DateTimeOffset.Now); Raise(nameof(GroupCode)); Raise(nameof(GroupCodeHint)); });
         eco.Changed += () => dispatcher.BeginInvoke(OnEcosystemChanged);
@@ -78,7 +93,7 @@ public sealed partial class PeerService
         Raise(nameof(GroupCodeHint));
         // Every 15 seconds, members that are not connected are looked for again: they may have opened after this program did (then there
         // is no client for them yet, which is why "has a client that does not answer" is not the test) or their address may have changed.
-        if (++ecoTicks % 15 == 0 && InGroup && MembersMissing()) _ = SearchAsync();
+        if (++ecoTicks % 5 == 0 && InGroup && MembersMissing()) _ = SearchAsync();
     }
 
     /// <summary>A member computer of the group (not paired by code, which has its own client) that this one is not connected to.</summary>
@@ -90,6 +105,7 @@ public sealed partial class PeerService
     {
         Raise(nameof(InGroup));
         Raise(nameof(NotInGroup));
+        foreach (string name in new[] { nameof(NeedsGroupName), nameof(HasGroupName), nameof(GroupTitle), nameof(SaveGroupNameText) }) Raise(name);
         Raise(nameof(GroupStatus));
         CommandManager.InvalidateRequerySuggested();
         ReconcileMembers();
@@ -111,14 +127,13 @@ public sealed partial class PeerService
             if (nearby.FirstOrDefault(n => n.DeviceId == device) is not { } found) continue;
             if (memberClients.TryGetValue(device, out var existing))
             {
-                if (existing.Computer.Host == found.Host && existing.Computer.Port == found.Port) continue;
+                if (existing.Computer.Host == found.Host && existing.Computer.Port == found.Port) { existing.RetryNow(); continue; }
                 existing.Dispose();
                 memberClients.Remove(device);
             }
             var computer = new PairedComputer("eco-" + device, cert.Name, found.Host, found.Port, DateTimeOffset.Now, device);
             var client = new PeerClient(computer, eco, log);
-            client.Changed += () => dispatcher.BeginInvoke(Refresh);
-            client.CommandFailed += text => dispatcher.BeginInvoke(() => main.Report($"{cert.Name}: {text}", false));
+            Watch(client, cert.Name);
             memberClients[device] = client;
             client.Start();
         }
@@ -173,7 +188,7 @@ public sealed partial class PeerService
     {
         if (Eco is not { InEcosystem: true } eco) return;
         var export = eco.Export();
-        var message = new JsonObject { ["type"] = "group", ["members"] = export["members"]!.DeepClone(), ["revoked"] = export["revoked"]!.DeepClone() };
+        var message = new JsonObject { ["type"] = "group", ["members"] = export["members"]!.DeepClone(), ["revoked"] = export["revoked"]!.DeepClone(), ["name"] = export["name"]?.DeepClone() };
         if (leaving is not null && message["revoked"] is JsonArray list) list.Add(leaving.ToJson());
         foreach (var client in live) await client.SendAsync(message.DeepClone().AsObject());
         if (main.Phone is { } phone) await phone.SendToMembersAsync(message);

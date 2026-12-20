@@ -92,6 +92,8 @@ public sealed record AppSettings
 
     /// <summary>Sun panel: moving one display's brightness moves the others to the same level (1.x chain button).</summary>
     public bool LinkBrightness { get; init; }
+    /// <summary>When the chain was last switched (here or on another computer of the group): the newest one wins.</summary>
+    public long LinkBrightnessAt { get; init; }
 
     /// <summary>A paired phone on the home Wi-Fi may control the displays (off until turned on in Settings).</summary>
     public bool PhoneAccess { get; init; }
@@ -122,6 +124,14 @@ public sealed record AppSettings
     /// <see cref="Sharing.ShareMap"/>). Empty: they sit side by side, automatically.
     /// </summary>
     public string ShareLayout { get; init; } = "";
+
+    /// <summary>Presence: the learned places (JSON), and dimming this computer's displays when the phone leaves them.</summary>
+    public string PresenceZones { get; init; } = "";
+    public bool PresenceDim { get; init; }
+    /// <summary>Phone locator (in Presence): the Alarm key is available.</summary>
+    public bool PresenceLocator { get; init; }
+    public int PresenceDimLevel { get; init; } = 10;
+    public string PresencePhone { get; init; } = "";
 
     /// <summary>The web page for phones without the app (not encrypted: a browser cannot do it on a plain address). Off unless turned on.</summary>
     public bool PhoneWebPage { get; init; }
@@ -235,6 +245,7 @@ public sealed record AppSettings
             StartMinimized = root.TryGetProperty("startMinimized", out var min) && min.ValueKind == JsonValueKind.True,
             ShowAdvanced = root.TryGetProperty("showAdvanced", out var adv) && adv.ValueKind == JsonValueKind.True,
             LinkBrightness = root.TryGetProperty("linkBrightness", out var link) && link.ValueKind == JsonValueKind.True,
+            LinkBrightnessAt = root.TryGetProperty("linkBrightnessAt", out var linkAt) && linkAt.ValueKind == JsonValueKind.Number && linkAt.TryGetInt64(out long linkStamp) ? linkStamp : 0,
             PhoneAccess = root.TryGetProperty("phoneAccess", out var phone) && phone.ValueKind == JsonValueKind.True,
             Language = root.TryGetProperty("language", out var lang) && lang.ValueKind == JsonValueKind.String && lang.GetString() is "en" or "es" ? lang.GetString() : null,
             PhoneInput = root.TryGetProperty("phoneInput", out var phoneInput) && phoneInput.ValueKind == JsonValueKind.True,
@@ -243,6 +254,13 @@ public sealed record AppSettings
             SyncProfiles = root.TryGetProperty("syncProfiles", out var syncProfiles) && syncProfiles.ValueKind == JsonValueKind.True,
             ShareLayout = root.TryGetProperty("shareLayout", out var shareLayout) && shareLayout.ValueKind == JsonValueKind.String
                 && shareLayout.GetString() is { Length: <= 4000 } layoutText ? layoutText : "",
+            PresenceZones = root.TryGetProperty("presenceZones", out var zones) && zones.ValueKind == JsonValueKind.String
+                && zones.GetString() is { Length: <= 4000 } zonesText ? zonesText : "",
+            PresencePhone = root.TryGetProperty("presencePhone", out var presencePhone) && presencePhone.ValueKind == JsonValueKind.String
+                && presencePhone.GetString() is { Length: <= 200 } phoneId ? phoneId : "",
+            PresenceDim = root.TryGetProperty("presenceDim", out var presenceDim) && presenceDim.ValueKind == JsonValueKind.True,
+            PresenceLocator = root.TryGetProperty("presenceLocator", out var locator) && locator.ValueKind == JsonValueKind.True,
+            PresenceDimLevel = root.TryGetProperty("presenceDimLevel", out var dimLevel) && dimLevel.TryGetInt32(out int dimValue) ? Math.Clamp(dimValue, 0, 100) : 10,
             PhoneWebPage = root.TryGetProperty("phoneWebPage", out var webPage) && webPage.ValueKind == JsonValueKind.True,
             ExplorerMenu = !root.TryGetProperty("explorerMenu", out var explorerMenu) || explorerMenu.ValueKind != JsonValueKind.False,
             WelcomeSeen = root.TryGetProperty("welcomeSeen", out var welcome) && welcome.TryGetInt32(out int seenValue) ? Math.Max(0, seenValue) : 0,
@@ -303,6 +321,7 @@ public sealed record AppSettings
             ["startMinimized"] = StartMinimized,
             ["showAdvanced"] = ShowAdvanced,
             ["linkBrightness"] = LinkBrightness,
+            ["linkBrightnessAt"] = LinkBrightnessAt,
             ["phoneAccess"] = PhoneAccess,
             ["shareInput"] = ShareInput,
             ["welcomeSeen"] = WelcomeSeen,
@@ -313,6 +332,11 @@ public sealed record AppSettings
             ["shareLayout"] = ShareLayout,
             ["explorerMenu"] = ExplorerMenu,
             ["phoneWebPage"] = PhoneWebPage,
+            ["presenceZones"] = PresenceZones,
+            ["presencePhone"] = PresencePhone,
+            ["presenceDim"] = PresenceDim,
+            ["presenceLocator"] = PresenceLocator,
+            ["presenceDimLevel"] = PresenceDimLevel,
             ["language"] = Language,
             ["shareSide"] = ShareSide.ToString(),
             ["preferredMain"] = PreferredMain

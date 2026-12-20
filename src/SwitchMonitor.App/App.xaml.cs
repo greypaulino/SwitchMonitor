@@ -21,6 +21,7 @@ public partial class App : Application
     private MainWindow? window;
     private TrayIcon? tray;
     private SunTrayIcon? sunTray;
+    private Services.PhoneTrayIcon? phoneTray;
     private Services.DesktopStarKey? desktopStar;
     private SunPanel? sunPanel;
     private ViewModels.SunPanelViewModel? sunPanelModel;
@@ -223,6 +224,12 @@ public partial class App : Application
         sunPanel = new SunPanel(sunModel);
         trayMenu = new TrayMenu();
         sunTray = new SunTrayIcon(() => sunPanel.Toggle(), () => trayMenu.Toggle(SunMenu()));
+        // A phone beside the sun while a phone's screen is shown here.
+        if (demoScenario is null)
+        {
+            phoneTray = new Services.PhoneTrayIcon();
+            Services.PhoneMirror.ActiveChanged += (names, bring) => phoneTray.Set(names, bring);
+        }
         // * alone on the desktop or the taskbar opens the panel too (elsewhere it types a * as usual).
         if (demoScenario is null) desktopStar = new Services.DesktopStarKey(() => sunPanel.ShowPanel());
         // A phone on the home Wi-Fi (Settings > Phone); not in demo mode, which must not answer the network.
@@ -352,6 +359,7 @@ public partial class App : Application
     private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
     {
         if (e.Mode == Microsoft.Win32.PowerModes.Resume) ReapplyColorSoon();
+        else if (e.Mode == Microsoft.Win32.PowerModes.Suspend) SayBye();
     }
 
     /// <summary>A moment later, so the driver has finished setting the display up again.</summary>
@@ -410,6 +418,14 @@ public partial class App : Application
             new("Edit a Profile", Icons.Profiles, EditProfile),
             new("Open", "\uE8A7", ShowWindow)
         };
+        // Share screen: each phone or tablet of the group that is connected; its app opens on the Screen tab and the person starts it there.
+        var phone = model?.Phone;
+        if (phone is not null)
+        {
+            var online = phone.ScreenPhones();
+            if (online.Count == 0) items.Add(new(Loc.T("Share screen") + " - " + Loc.T("no phone connected"), Icons.Phone, () => { }));
+            foreach (var (id, name) in online) items.Add(new(Loc.T("Share screen") + " - " + name, Icons.Phone, () => _ = phone.OpenScreenAsync(id, name)));
+        }
         if (UpdateItem() is { } update) items.Add(update);
         return items;
     }
@@ -569,8 +585,24 @@ public partial class App : Application
         if (model?.Updates is { IsDue: true } due) _ = due.CheckAsync(silent: true);   // opened after a long time: look again
     }
 
+    /// <summary>Tells the group and the phones that this computer is going (closing or sleeping); waits only a moment.</summary>
+    private void SayBye()
+    {
+        if (model?.Peers is not { } peers) return;
+        var said = Task.Run(peers.SayByeAsync);
+        try { said.Wait(TimeSpan.FromMilliseconds(500)); }
+        catch (AggregateException) { }   // a link that broke meanwhile: the others find out by themselves
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        SayBye();
+        base.OnSessionEnding(e);
+    }
+
     private void ExitApp()
     {
+        SayBye();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         exiting = true;
@@ -579,6 +611,7 @@ public partial class App : Application
         hotkeys?.Dispose();
         tray?.Dispose();
         sunTray?.Dispose();
+        phoneTray?.Dispose();
         trayMenu?.Close();
         desktopStar?.Dispose();
         model?.Share?.Dispose();

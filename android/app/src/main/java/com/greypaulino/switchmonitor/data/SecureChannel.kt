@@ -85,25 +85,47 @@ internal class SecureSocket : WebSocket {
             return "%04d".format(n % 10000)
         }
 
+    /** The challenge's number, for the proofs of identity. */
+    var nonce = ""
+        private set
+    private var commit = ""
+    private var pair: java.security.KeyPair? = null
+
     /**
-     * The computer's challenge was read: sends this phone's key (plain, the only plain message) and derives the session.
-     * An error text when the challenge has no key (an old version, or somebody removing it): never falls back to plain.
+     * The computer's challenge was read: it holds only a hash of the computer's key. This phone sends its own key (plain, the only
+     * plain message). An error text when there is no hash (an old version, or somebody removing it): never falls back to plain.
      */
     fun start(challenge: JSONObject): String? {
-        val serverKey = challenge.optString("ecdh")
-        val nonce = challenge.optString("nonce")
-        if (serverKey.isEmpty() || nonce.isEmpty()) return "This computer does not encrypt: update SwitchMonitor on it."
+        if (pair != null) return null
+        commit = challenge.optString("commit")
+        nonce = challenge.optString("nonce")
+        if (commit.isEmpty() || nonce.isEmpty()) return "This computer does not encrypt: update SwitchMonitor on it."
         return try {
             val generator = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
             val mine = generator.generateKeyPair()
+            pair = mine
             val myKey = android.util.Base64.encodeToString(mine.public.encoded, android.util.Base64.NO_WRAP)
+            val hello = JSONObject().put("type", "key").put("ecdh", myKey).toString()
+            if (raw?.send(hello) != true) "The connection closed." else null
+        } catch (e: Exception) {
+            "The computer sent a key that cannot be used."
+        }
+    }
+
+    /** The computer showed its key: it must be the one it announced; then the session is derived. */
+    fun reveal(message: JSONObject): String? {
+        val mine = pair ?: return "The connection closed."
+        val serverKey = message.optString("ecdh")
+        return try {
             val serverBytes = android.util.Base64.decode(serverKey, android.util.Base64.DEFAULT)
+            val announced = android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(serverBytes), android.util.Base64.NO_WRAP)
+            if (announced != commit) return "The computer's key is not the one it announced."
             val clientBytes = mine.public.encoded
             if (serverBytes.size !in 60..100) return "The computer sent a key that cannot be used."
             val theirs = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(serverBytes))
             val secret = KeyAgreement.getInstance("ECDH").apply { init(mine.private); doPhase(theirs, true) }.generateSecret()
             val transcript = MessageDigest.getInstance("SHA-256").digest(
-                "SwitchMonitor/channel/3".toByteArray(Charsets.US_ASCII) + serverBytes + clientBytes + nonce.toByteArray(Charsets.UTF_8),
+                "SwitchMonitor/channel/4".toByteArray(Charsets.US_ASCII) + serverBytes + clientBytes + nonce.toByteArray(Charsets.UTF_8),
             )
             val material = hkdf(secret, transcript, "SwitchMonitor keys".toByteArray(Charsets.US_ASCII), 72)
             session = SecureSession(
@@ -111,8 +133,6 @@ internal class SecureSocket : WebSocket {
                 receiveKey = material.copyOfRange(32, 64), receivePrefix = material.copyOfRange(68, 72),
                 binding = android.util.Base64.encodeToString(transcript, android.util.Base64.NO_WRAP),
             )
-            val hello = JSONObject().put("type", "key").put("ecdh", myKey).toString()
-            if (raw?.send(hello) != true) { session = null; return "The connection closed." }
             null
         } catch (e: Exception) {
             "The computer sent a key that cannot be used."

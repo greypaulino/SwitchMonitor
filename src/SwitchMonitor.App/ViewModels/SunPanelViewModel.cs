@@ -34,6 +34,7 @@ public sealed class SunRow : ObservableObject
     public MonitorViewModel Monitor { get; }
     public string Name => Monitor.Name;
     public bool IsRemote => Monitor.IsRemote;
+    public bool ShowsRemote => Monitor.ShowsRemote;
     public string Glyph => Monitor.DisplayGlyph;
 
     /// <summary>The inputs popup's DataContext is this row: it shows the panel's "Next Input: shortcut" line.</summary>
@@ -41,11 +42,45 @@ public sealed class SunRow : ObservableObject
     internal void RaiseNextInput() => Raise(nameof(NextInputText));
 
     /// <summary>Windows is not using the display (or it cannot be controlled): a compact OFF row, skipped by selection.</summary>
-    public bool IsOff => !Monitor.IsControllable;
+    public bool IsOff => !Monitor.IsControllable && !Monitor.IsAway;
+    public bool IsAway => Monitor.IsAway;
     public bool IsOn => !IsOff;
 
     public SliderControlViewModel? Slider => slider;
-    public bool IsReady => slider is not null && !IsOff;
+    public bool IsReady => slider is not null && Monitor.IsControllable;
+
+    private bool holdBone;
+    /// <summary>The loading placeholder where the slider goes.</summary>
+    public bool ShowsBone => IsOn && (holdBone || (!IsReady && !IsAway));
+    /// <summary>"GREY connected", shown for a moment where the name is.</summary>
+    public string ArrivalText { get; private set; } = "";
+    public bool ShowsArrival { get; private set; }
+
+    public void ShowArrival(string text, bool holdBone)
+    {
+        ArrivalText = text;
+        ShowsArrival = true;
+        this.holdBone = holdBone;
+        foreach (string name in new[] { nameof(ArrivalText), nameof(ShowsArrival), nameof(ShowsBone), nameof(ValueText) }) Raise(name);
+    }
+
+    /// <summary>Its computer is gone for good: "GREY disconnected" in place of the name, then the placeholder.</summary>
+    public void ShowDeparture(string text, bool bone) => ShowArrival(text, bone);
+
+    public void ReleaseBone()
+    {
+        if (!holdBone) return;
+        holdBone = false;
+        Raise(nameof(ShowsBone));
+        Raise(nameof(ValueText));
+    }
+
+    public void HideArrival()
+    {
+        ReleaseBone();
+        ShowsArrival = false;
+        Raise(nameof(ShowsArrival));
+    }
 
     public ICommand SelectCommand { get; }
     public ICommand MakeMainCommand { get; }
@@ -63,7 +98,7 @@ public sealed class SunRow : ObservableObject
     public bool IsPreferred => Monitor.IsPreferredMain;
     internal void RaisePreferred() { Raise(nameof(IsPreferred)); Raise(nameof(MainToolTip)); }
 
-    public bool CanBeMain => owner.HasSeveral && MainDisplay.CanBeMain(Monitor.Device.Identity.GdiName);
+    public bool CanBeMain => owner.HasSeveral && MainDisplay.CanBeMain(Monitor.GdiName);
     public string MainToolTip => (IsMain ? "Main display of Windows"
         : CanBeMain ? "Make this the main display of Windows" : "Cannot be the main display in the current mode")
         + (IsPreferred ? "\nPreferred: it becomes the main display whenever it is connected. Hold (or right-click) to stop preferring it."
@@ -80,7 +115,7 @@ public sealed class SunRow : ObservableObject
     public bool HasInputs => IsOn && Monitor.HasInputs;
     public ObservableCollection<InputViewModel> Inputs => Monitor.Inputs;
 
-    public string ValueText => typed is { } digits ? $"{digits}%" : IsOff ? "OFF" : slider?.ValueText ?? "…";
+    public string ValueText => typed is { } digits ? $"{digits}%" : IsOff ? "OFF" : holdBone ? "…" : slider?.ValueText ?? "…";
 
     /// <summary>The slider's position; moving it here also moves the linked displays.</summary>
     public double Level
@@ -115,6 +150,7 @@ public sealed class SunRow : ObservableObject
         Raise(nameof(Slider));
         Raise(nameof(HasInputs));
         Raise(nameof(IsReady));
+        Raise(nameof(ShowsBone));
         Raise(nameof(Level));
         Raise(nameof(ValueText));
     }
@@ -122,9 +158,10 @@ public sealed class SunRow : ObservableObject
     /// <summary>The display stopped answering (another computer has it) or answers again: the row turns OFF or back on.</summary>
     private void OnMonitorChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MonitorViewModel.AttachedDisplay)) { IsMain = MainDisplay.IsMain(Monitor.GdiName); RaiseMain(); }
         if (e.PropertyName != nameof(MonitorViewModel.IsControllable)) return;
         Attach();
-        foreach (string name in new[] { nameof(IsOff), nameof(IsOn), nameof(IsReady), nameof(HasInputs), nameof(Glyph), nameof(ValueText), nameof(IsLit) })
+        foreach (string name in new[] { nameof(IsOff), nameof(IsOn), nameof(IsReady), nameof(ShowsBone), nameof(IsAway), nameof(HasInputs), nameof(Glyph), nameof(ValueText), nameof(IsLit) })
             Raise(name);
         owner.AvailabilityChanged();
     }
@@ -172,6 +209,75 @@ public sealed class SunPanelViewModel : ObservableObject
     private SunRow? selected;
     private SunRow? typingRow;
 
+    private readonly System.Windows.Threading.DispatcherTimer noticeTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private string? arrivingComputer;
+    private string arrivalText = "";
+    private long arrivedAt;
+
+    /// <summary>A computer of the group arrived: the panel opens and its displays' rows grow in, loading.</summary>
+    public event Action<IReadOnlyList<SunRow>>? DeviceArrived;
+    /// <summary>The rows show their own names again.</summary>
+    public event Action? ArrivalEnded;
+
+    private void BeginArrival(string computer, string text)
+    {
+        arrivingComputer = computer;
+        arrivalText = text;
+        arrivedAt = Environment.TickCount64;
+        var rows = Rows.Where(r => r.Monitor.ComputerName == computer).ToArray();
+        foreach (var row in rows) row.ShowArrival(text, holdBone: true);
+        noticeTimer.Start();
+        DeviceArrived?.Invoke(rows);
+        _ = RefreshAsync();
+    }
+
+    /// <summary>A computer of the group is gone: the arrival the other way round (name, placeholder, the row folds away).</summary>
+    public event Action<IReadOnlyList<SunRow>>? DeviceLeaving;
+    public event Action? DepartureEnded;
+    /// <summary>The chain was switched from another device (true: on): the panel shows a one-line notice.</summary>
+    public event Action<bool>? ChainSwitched;
+    /// <summary>The rows fold away now.</summary>
+    public event Action<IReadOnlyList<SunRow>>? RowsLeaving;
+
+    // Grey, then the placeholder, then the row folds away: quick, the computer is already gone.
+    private static readonly TimeSpan GreyFor = TimeSpan.FromMilliseconds(450), BoneFor = TimeSpan.FromMilliseconds(550), FoldFor = TimeSpan.FromMilliseconds(400);
+    public static readonly TimeSpan DepartureLength = GreyFor + BoneFor + FoldFor;
+
+    private string? leavingComputer;
+    private string leavingText = "";
+    private long leftAt;
+
+    private async void BeginDeparture(string computer, string text)
+    {
+        if (arrivingComputer == computer) { noticeTimer.Stop(); arrivingComputer = null; }
+        leavingComputer = computer;
+        leavingText = text;
+        leftAt = Environment.TickCount64;
+        IReadOnlyList<SunRow> Gone() => Rows.Where(r => r.Monitor.ComputerName == computer).ToArray();
+        foreach (var row in Gone()) row.ShowDeparture(text, bone: false);
+        DeviceLeaving?.Invoke(Gone());
+        await Task.Delay(GreyFor);
+        foreach (var row in Gone()) row.ShowDeparture(text, bone: true);
+        await Task.Delay(BoneFor);
+        RowsLeaving?.Invoke(Gone());
+        await Task.Delay(FoldFor);
+        leavingComputer = null;
+        DepartureEnded?.Invoke();
+    }
+
+    /// <summary>The placeholder stays a moment even when the display is read at once; then the name fades back in.</summary>
+    private void CheckArrival()
+    {
+        long shown = Environment.TickCount64 - arrivedAt;
+        var rows = Rows.Where(r => r.Monitor.ComputerName == arrivingComputer).ToArray();
+        if (shown >= 900) foreach (var row in rows) row.ReleaseBone();
+        if (shown < 3500 || (rows.Any(r => r.IsOn && !r.IsReady) && shown < 8000)) return;
+        noticeTimer.Stop();
+        arrivingComputer = null;
+        foreach (var row in rows) row.HideArrival();
+        ArrivalEnded?.Invoke();
+    }
+
     public SunPanelViewModel(MainViewModel main)
     {
         this.main = main;
@@ -180,6 +286,9 @@ public sealed class SunPanelViewModel : ObservableObject
         modeTimer.Tick += (_, _) => CommitMode();
         main.Monitors.CollectionChanged += (_, _) => Rebuild();
         main.RemoteLoaded += () => _ = RefreshAsync();   // a display of another computer was read: its slider joins the panel
+        main.LinkedByGroup += () => { CancelTyped(); RaiseLinked(); ChainSwitched?.Invoke(main.Settings.LinkBrightness); };
+        noticeTimer.Tick += (_, _) => CheckArrival();
+        main.Announced += (computer, text, arrived) => { if (arrived) BeginArrival(computer, text); else BeginDeparture(computer, text); };
         main.Scenes.CollectionChanged += (_, _) => WatchScenes();
         main.PropertyChanged += (_, e) =>
         {
@@ -408,8 +517,10 @@ public sealed class SunPanelViewModel : ObservableObject
             if (Linked == value || (value && !HasSeveral)) return;
             CancelTyped();
             if (value) MatchHighest();
-            main.UpdateSettings(main.Settings with { LinkBrightness = value }, shortcutsChanged: false);
+            long at = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), main.Settings.LinkBrightnessAt + 1);
+            main.UpdateSettings(main.Settings with { LinkBrightness = value, LinkBrightnessAt = at }, shortcutsChanged: false);
             RaiseLinked();
+            main.Peers?.SendChain();
             main.Report(value ? "Brightness linked: every display follows." : "Brightness unlinked: each display on its own.", true);
         }
     }
@@ -453,7 +564,7 @@ public sealed class SunPanelViewModel : ObservableObject
         following = true;
         try
         {
-            foreach (var row in OnRows.Where(r => r != lead && r.Slider is not null))
+            foreach (var row in OnRows.Where(r => r != lead && r.IsReady))
                 row.Slider!.SetTarget((int)Math.Round(source.Value));
         }
         finally { following = false; }
@@ -462,9 +573,12 @@ public sealed class SunPanelViewModel : ObservableObject
     // ---- Selection ----
 
     /// <summary>Hover or click: this display is the one + and - and the shortcuts act on.</summary>
+    /// <summary>The panel is on screen: whoever is at this computer is choosing, so a phone does not move the choice.</summary>
+    public bool PanelOpen { get; set; }
+
     public void Select(SunRow row)
     {
-        if (row.IsOff || row == selected) return;
+        if (row.IsOff || row.IsAway || row == selected) return;   // a grey row (contact lost) is not chosen
         CommitTyped();
         main.Selected = row.Monitor;   // the brightness shortcuts follow it too (1.x)
     }
@@ -555,7 +669,7 @@ public sealed class SunPanelViewModel : ObservableObject
 
     public void MakeMain(SunRow row)
     {
-        string? name = row.Monitor.Device.Identity.GdiName;
+        string? name = row.Monitor.GdiName;
         if (string.IsNullOrEmpty(name) || MainDisplay.IsMain(name)) return;
         try
         {
@@ -579,7 +693,7 @@ public sealed class SunPanelViewModel : ObservableObject
     {
         foreach (var row in Rows)
         {
-            row.IsMain = MainDisplay.IsMain(row.Monitor.Device.Identity.GdiName);
+            row.IsMain = MainDisplay.IsMain(row.Monitor.GdiName);
             row.RaiseMain();
         }
     }
@@ -615,6 +729,10 @@ public sealed class SunPanelViewModel : ObservableObject
         Rows.Clear();
         selected = null;
         foreach (var monitor in main.Monitors) Rows.Add(new SunRow(monitor, this));
+        if (leavingComputer is not null)
+            foreach (var row in Rows.Where(r => r.Monitor.ComputerName == leavingComputer)) row.ShowDeparture(leavingText, bone: Environment.TickCount64 - leftAt >= 1000);
+        if (arrivingComputer is not null)
+            foreach (var row in Rows.Where(r => r.Monitor.ComputerName == arrivingComputer)) row.ShowArrival(arrivalText, holdBone: Environment.TickCount64 - arrivedAt < 900);
         RaiseInactive();
         Raise(nameof(HasSeveral));
         SyncSelection();

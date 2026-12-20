@@ -21,6 +21,8 @@ Each file has its SHA-256 in the release notes. The builds are not code-signed y
 - **Shared mouse and keyboard:** push the pointer past the edge of the screen and keep going on another computer of the group. A phone can also be the mouse and keyboard of any computer in the group.
 - **Apps:** drag a program to a display and it opens there (normal, maximized, half the screen or minimized).
 - **Phone:** the Android app (*My devices* controls, plus a *Mouse* tab), widgets and a Quick Settings tile control brightness, profiles, picture modes, inputs, the main display and the volume of the computer that owns the selected display, over the home Wi-Fi. A phone that is not in the group can still pair with one computer by code; afterwards the phone and the computer prove to each other who they are without sending the secret again.
+- **Phone screen on the computer:** see the phone in a window, with its sound, over Wi-Fi or the USB cable; touch and type on it (needs Android's Accessibility permission). Opening it asks for Windows Hello, and it ends when Windows is locked or nobody uses the computer for 15 minutes.
+- **Presence:** the computer can react to the phone coming or going, and *find my phone* makes it ring.
 - **English and Spanish**, a welcome tour, and *Settings → About* with every feature and its switch in one place.
 
 The code lives in [`src/`](src/README.md) (Windows) and [`android/`](android/). Build with the .NET 10 SDK (`dotnet build src\SwitchMonitor.App`) and Android Studio.

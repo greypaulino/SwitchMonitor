@@ -44,9 +44,13 @@ data class RemoteUi(
     /** Computers this phone is paired with (its token is kept), newest first. */
     val paired: List<Found> = emptyList(),
     val searching: Boolean = false,
+    /** USB tethering (a cable to a computer) is on. */
+    val cable: Boolean = false,
     val message: String? = null,
     /** This phone belongs to "My devices" (the group of the person's computers and phones). */
     val inGroup: Boolean = false,
+    /** What the person called the group ("" = not named yet). */
+    val groupName: String = "",
     /** The computers of that group (their address is found by the search). */
     val group: List<Found> = emptyList(),
     /** Waiting for the computer's person to allow this phone into the group. */
@@ -68,6 +72,12 @@ data class RemoteUi(
     val chain: Boolean = false,
     /** What is copied on this phone is shared with the group, and theirs here (needs the switch on the computers too). */
     val clipboard: Boolean = false,
+    /** The computers are told which access point this phone hears, and how strong (the Presence section). */
+    val presence: Boolean = false,
+    /** The computers may set this device's screen brightness. */
+    val screen: Boolean = false,
+    /** The brightness sharing switches itself on while this device shows spacedesk of a computer. */
+    val screenAuto: Boolean = false,
     /** The icons of the favorite programs, by "device id|program". */
     val icons: Map<String, android.graphics.Bitmap> = emptyMap(),
     /** The computers of the group that answer right now (device id → it is a laptop). The mouse and Remote tabs list only these. */
@@ -133,6 +143,8 @@ object Remote {
         appContext = context.applicationContext
         prefs = appContext.getSharedPreferences("switchmonitor", Context.MODE_PRIVATE)
         MyDevices.init(appContext)
+        MirrorControl.ensure(appContext)
+        watchCable()
         // 0.1 kept one token for the current computer only.
         prefs.getString("token", null)?.let { old ->
             val host = prefs.getString("host", null)
@@ -142,11 +154,11 @@ object Remote {
         val saved = loadFavorites()
         _ui.update {
             it.copy(favorites = saved, pointerSpeed = prefs.getFloat("pointerSpeed", 1f), scrollSpeed = prefs.getFloat("scrollSpeed", 1f),
-                chain = prefs.getBoolean("chain", false), clipboard = prefs.getBoolean("clipboardShare", false), icons = loadIcons(saved))
+                chain = prefs.getBoolean("chain", false), clipboard = prefs.getBoolean("clipboardShare", false), screen = prefs.getBoolean("screenShare", false), screenAuto = prefs.getBoolean("screenAuto", false), presence = prefs.getBoolean("presence", false), icons = loadIcons(saved))
         }
         val host = prefs.getString("host", null)
         // A known computer starts as Connecting, so the first frame is already the control screen (not the search).
-        _ui.update { it.copy(phase = if (host != null) Phase.Connecting else it.phase, host = host, computer = prefs.getString("computer", null), paired = pairedList(), inGroup = MyDevices.inGroup(), group = groupList(), mode = initialMode()) }
+        _ui.update { it.copy(phase = if (host != null) Phase.Connecting else it.phase, host = host, computer = prefs.getString("computer", null), paired = pairedList(), inGroup = MyDevices.inGroup(), groupName = MyDevices.groupName(), group = groupList(), mode = initialMode()) }
         latest = prefs.getString("lastState", null)?.let { try { parseState(JSONObject(it)).let { s -> s.copy(displays = s.displays.filter { d -> !d.remote }) } } catch (_: Exception) { null } }
     }
 
@@ -238,7 +250,8 @@ object Remote {
             if (_ui.value.found.isEmpty()) search()
         }
         hold("app")
-        if (_ui.value.clipboard) SyncService.update(appContext, true)
+        if (_ui.value.screen) watchScreen()
+        if (needsService()) SyncService.update(appContext, true)
     }
 
     /** The app went to the background. */
@@ -247,16 +260,20 @@ object Remote {
     @Synchronized
     fun hold(who: String) {
         holders += who
+        // Also after Android restarts the service: what is changed on this screen still reaches the computers.
+        if (_ui.value.screen) watchScreen()
         wanted = true
         val host = savedHost
         if (host != null && socket == null) open(host, savedPort)
         startGroupLoop()
+        if (_ui.value.presence) startPresence()
     }
 
     @Synchronized
     fun release(who: String) {
         holders -= who
         if (holders.isNotEmpty()) return
+        stopPresence()
         wanted = false
         retry?.cancel()
         groupJob?.cancel(); groupJob = null
@@ -271,7 +288,7 @@ object Remote {
 
     private fun groupList(): List<Found> = MyDevices.computers().map { Found(it.name, "", DEFAULT_PORT, it.deviceId) }
 
-    private fun refreshGroup() = _ui.update { it.copy(inGroup = MyDevices.inGroup(), group = groupList(), enrolling = false) }
+    private fun refreshGroup() = _ui.update { it.copy(inGroup = MyDevices.inGroup(), groupName = MyDevices.groupName(), group = groupList(), enrolling = false) }
 
     /** Leaves the group on this phone only; the computers keep it (and the phone can be taken out there). */
     fun leaveGroup() {
@@ -362,8 +379,8 @@ object Remote {
                     receive(secure, plain, encrypted = true)
                 }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost(secure)
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(secure)
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (secure === socket) closed(deviceId, null); lost(secure) }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { if (secure === socket) closed(deviceId, t); lost(secure) }
             })
         }
 
@@ -372,20 +389,21 @@ object Remote {
             if (secure.keyed && !encrypted) return   // after the key exchange only encrypted frames count
             val m = try { JSONObject(text) } catch (_: Exception) { return }
             val type = m.optString("type")
-            if (!secure.keyed && type != "challenge") return
+            if (!secure.keyed && type != "challenge" && type != "reveal") return
             when (type) {
-                "challenge" -> {
+                "challenge" -> if (!secure.keyed && secure.start(m) != null) { secure.close(1000, null); return }
+                "reveal" -> {
                     if (secure.keyed) return
-                    if (secure.start(m) != null) { secure.close(1000, null); return }
-                    challenge = m.optString("nonce")
+                    if (secure.reveal(m) != null) { secure.close(1000, null); return }
+                    challenge = secure.nonce
                     val (nonce, hello) = memberHello(challenge, secure.binding)
                     mine = nonce
                     secure.send(hello)
                 }
-                "group" -> if (connected) { MyDevices.merge(m.optJSONArray("members"), m.optJSONArray("revoked")); groupChanged() }
+                "group" -> if (connected) { MyDevices.merge(m.optJSONArray("members"), m.optJSONArray("revoked"), m.optJSONObject("name")); groupChanged() }
                 "error" -> if (connected && m.optString("code") == "removed") removedFromGroup()
                 "memberWelcome" -> {
-                    MyDevices.merge(m.optJSONArray("members"), m.optJSONArray("revoked"))
+                    MyDevices.merge(m.optJSONArray("members"), m.optJSONArray("revoked"), m.optJSONObject("name"))
                     groupChanged()
                     val theirs = m.optString("deviceId")
                     if (theirs != deviceId || mine == null || !MyDevices.verify(theirs, "server:$mine:$challenge:$theirs:${secure.binding}", m.optString("signature"))) {
@@ -393,13 +411,27 @@ object Remote {
                         return
                     }
                     connected = true
+                    secure.send(MirrorService.modelMessage().toString())
+                    MirrorService.reconnected(deviceId)
+                    if (_ui.value.screen || _ui.value.screenAuto) secure.send(screenMessage())
                     rebuild()
                 }
+                "bye" -> if (connected) { byeAt[deviceId] = System.currentTimeMillis(); state = null; rebuild() }
                 "state" -> {
-                    if (!connected) return
+                    if (!connected || saidBye(deviceId)) return
                     state = try { parseState(m) } catch (_: Exception) { return }
                     rebuild()
                 }
+                "screenUse" -> if (connected) screenUse(deviceId, m.optBoolean("used"))
+                "screenSet" -> if (connected) screenAsked(m.optInt("percent"))
+                "mirrorAck" -> if (connected) MirrorService.ack(deviceId, m.optLong("id"))
+                "mirrorStop" -> if (connected) MirrorService.stopFrom(deviceId)
+                "mirrorLink" -> if (connected && MirrorService.isTarget(deviceId)) switchLink(m.optString("to"))
+                "mirrorCodec" -> if (connected) MirrorService.useJpegFrom(deviceId)
+                "mirrorKey" -> if (connected) MirrorService.keyFrom(deviceId)
+                "mirrorInput" -> if (connected) MirrorControl.handle(deviceId, m)
+                "locate" -> if (connected) { if (m.optBoolean("on")) Locator.start(appContext, deviceId) else Locator.stop(false) }
+                "mirrorRequest" -> if (connected) MirrorRequest.ask(appContext, deviceId, MyDevices.computers().firstOrNull { it.deviceId == deviceId }?.name ?: m.optString("name"))
                 "apps" -> if (connected) appsArrived(deviceId, m)
                 "clip" -> if (connected) clipboardArrived(m.optString("text"))
                 "blob" -> if (connected) Transfers.onBlob(appContext, m)
@@ -437,7 +469,7 @@ object Remote {
         val known = MyDevices.export()
         val hello = JSONObject().put("type", "member").put("deviceId", MyDevices.deviceId).put("nonce", mine)
             .put("signature", MyDevices.sign("member:$challenge:$mine:${MyDevices.deviceId}:$binding"))
-            .put("members", known.getJSONArray("members")).put("revoked", known.getJSONArray("revoked")).toString()
+            .put("members", known.getJSONArray("members")).put("revoked", known.getJSONArray("revoked")).put("name", known.opt("name")).toString()
         return mine to hello
     }
 
@@ -513,7 +545,54 @@ object Remote {
     @Volatile private var selectedId: String? = null
     @Volatile private var severalSources = false
     private val owners = ConcurrentHashMap<String, Pair<String, String>>()   // display id (as shown) -> owner, id for the owner
-    private var selectSentAt = 0L
+    private var followedId: String? = null
+
+    // A computer that joins (or comes back after more than a moment) is announced on its displays' rows.
+    private var present = emptySet<String>()
+    private val byeAt = ConcurrentHashMap<String, Long>()   // said goodbye (closing, sleeping): gone at once
+    private val greyFor = ConcurrentHashMap<String, Long>()  // how long this lost computer's rows stay grey
+    private val closedAt = ConcurrentHashMap<String, Long>() // its connection was closed (the program ended), not just silent
+    private const val CLOSED_GREY = 1000L
+
+    private fun closed(owner: String, error: Throwable?) {
+        screenUse(owner, false)
+        if (error == null || error is java.io.EOFException || error.message?.contains("reset", ignoreCase = true) == true)
+            closedAt[owner] = System.currentTimeMillis()
+    }
+    private const val BYE_GREY = 500L    // it said goodbye
+    private const val LOST_GREY = 6000L  // silence: it may come back
+    private const val BONE_FOR = 600L
+    private const val FOLD_FOR = 600L
+    private const val BYE_QUIET = 5000L  // its last messages after the goodbye don't bring it back
+
+    private fun saidBye(owner: String) = System.currentTimeMillis() - (byeAt[owner] ?: 0L) < BYE_QUIET
+    private fun leftFor(owner: String) = (greyFor[owner] ?: LOST_GREY) + BONE_FOR + FOLD_FOR
+    private val goneAt = HashMap<String, Long>()
+    private val arrivedAt = HashMap<String, Long>()
+    private var chainHeldUntil = 0L   // just switched here: the computers' older answer doesn't undo it
+    private val lastStates = HashMap<String, PcState>()   // what each computer last showed: a lost one folds away from it
+    private val linkedSeen = HashMap<String, Boolean>()
+
+    private fun noteArrivals(owners: Set<String>) {
+        val now = System.currentTimeMillis()
+        for (owner in present - owners) {
+            goneAt[owner] = now
+            val grey = if (saidBye(owner)) BYE_GREY
+                else if (now - (closedAt[owner] ?: 0L) < BYE_QUIET) CLOSED_GREY else LOST_GREY
+            greyFor[owner] = grey
+            // Grey, then placeholders, then the rows fold away and are gone.
+            scope.launch { delay(grey + 30); rebuild(); delay(BONE_FOR); rebuild(); delay(FOLD_FOR); rebuild() }
+        }
+        for (owner in owners - present) {
+            val gone = goneAt[owner]
+            // The first computer of all is not news: it is the screen appearing.
+            if ((present.isNotEmpty() || goneAt.isNotEmpty()) && (gone == null || now - gone > (greyFor[owner] ?: LOST_GREY))) {
+                arrivedAt[owner] = now
+                scope.launch { delay(900); rebuild(); delay(2700); rebuild() }
+            }
+        }
+        present = owners
+    }
 
     @Synchronized private fun rebuild() {
         val gateway = _ui.value.gateway
@@ -526,36 +605,76 @@ object Remote {
             // A computer that went away is no longer the one the mouse and Remote act on.
             it.copy(available = availableNow, media = mediaNow, target = if (it.target.isEmpty() || it.target in availableNow) it.target else "")
         }
-        if (sources.isEmpty()) {
+        noteArrivals(sources.map { it.first }.toSet())
+        val now = System.currentTimeMillis()
+        // The last computer of the group leaves like the others: its rows stay until they have folded away.
+        val folding = _ui.value.groupMode && lastStates.keys.any { now - (goneAt[it] ?: 0L) < leftFor(it) }
+        if (sources.isEmpty() && !folding) {
+            lastStates.clear()
             if (_ui.value.state != null) { _ui.update { it.copy(state = null) }; latest = latest }
             return
         }
-        val several = sources.size > 1
+        for ((owner, state) in sources) lastStates[owner] = state
+        // A computer just lost: its rows stay, grey, then as placeholders, then fold away (the arrival backwards).
+        val ghosts = lastStates.keys.filter { k -> sources.none { it.first == k } && now - (goneAt[k] ?: 0L) < leftFor(k) }
+        val several = sources.size + ghosts.size > 1
         val shown = mutableListOf<Display>()
         owners.clear()
-        for ((owner, state) in sources) for (d in state.displays.filter { !it.remote }) {
+        // What each computer also sees of the others ("peer:{computer}|{display}" rows): the filter by computer shows those too.
+        val seenAs = HashMap<Pair<String, String>, MutableSet<String>>()
+        for ((viewer, state) in sources) for (d in state.displays.filter { it.remote && it.id.startsWith("peer:") }) {
+            val bar = d.id.indexOf('|')
+            if (bar > 5) seenAs.getOrPut(d.id.substring(5, bar) to d.id.substring(bar + 1)) { mutableSetOf() } += viewer
+        }
+        val listed = (sources + ghosts.map { it to lastStates.getValue(it) }).sortedBy { it.second.computer.lowercase() }
+        for ((owner, state) in listed) for (d in state.displays.filter { !it.remote }) {
             val id = if (several) "$owner|${d.id}" else d.id
             owners[id] = owner to d.id
-            shown += d.copy(id = id, owner = owner, key = d.id)
+            val seenBy = (seenAs[owner to d.id] ?: emptySet<String>()) + owner
+            shown += if (owner in ghosts) {
+                val gone = now - (goneAt[owner] ?: 0L)
+                val grey = greyFor[owner] ?: LOST_GREY
+                d.copy(id = id, owner = owner, key = d.id, seenBy = seenBy, away = true, ready = d.ready && gone < grey,
+                    arrival = if (gone >= grey) "${state.computer} disconnected" else null, leaving = gone >= grey + BONE_FOR)
+            } else {
+                val since = now - (arrivedAt[owner] ?: 0L)
+                // Arriving: the name's place says who, and the slider stays as a placeholder for a moment.
+                d.copy(id = id, owner = owner, key = d.id, seenBy = seenBy, ready = d.ready && since >= 850,
+                    arrival = if (since < 3500) "${state.computer} connected" else null)
+            }
         }
-        val chosen = selectedId?.takeIf { s -> shown.any { it.id == s } }
-            ?: shown.firstOrNull { d -> sources.firstOrNull { it.first == d.owner }?.second?.displays?.any { it.id == d.key && it.selected } == true }?.id
-            ?: shown.firstOrNull()?.id
+        val chosen = selectedId?.takeIf { s -> shown.any { it.id == s && !it.away } }
+            ?: shown.firstOrNull { d -> !d.away && sources.firstOrNull { it.first == d.owner }?.second?.displays?.any { it.id == d.key && it.selected } == true }?.id
+            ?: shown.firstOrNull { !it.away }?.id
         selectedId = chosen
         val displays = shown.map { it.copy(selected = it.id == chosen) }
         val selected = displays.firstOrNull { it.selected }
-        val ownerState = sources.firstOrNull { it.first == selected?.owner }?.second ?: sources.first().second
-        val base = primaryState ?: sources.first().second
+        val ownerState = sources.firstOrNull { it.first == selected?.owner }?.second ?: listed.first().second
+        val base = primaryState ?: sources.firstOrNull()?.second ?: listed.first().second
         // The picture modes and the volume belong to the computer of the selected display (and only while it also has it selected).
         val ownerFollows = selected == null || ownerState.displays.firstOrNull { it.selected }?.id == selected.key
         severalSources = several
+        // The chain is the group's: the computer that switched it last says how it is.
+        // Older computers send no stamp: their own chain button changing is followed.
+        for ((owner, state) in sources) {
+            val before = linkedSeen.put(owner, state.linked)
+            if (state.chainAt == 0L && before != null && before != state.linked && now > chainHeldUntil) {
+                prefs.edit().putBoolean("chain", state.linked).apply()
+                _ui.update { it.copy(chain = state.linked) }
+            }
+        }
+        val newest = sources.map { it.second }.filter { it.chainAt > 0 }.maxByOrNull { it.chainAt }
+        if (newest != null && System.currentTimeMillis() > chainHeldUntil && newest.chain != _ui.value.chain) {
+            prefs.edit().putBoolean("chain", newest.chain).apply()
+            _ui.update { it.copy(chain = newest.chain) }
+        }
         val merged = base.copy(
             displays = displays,
             modes = ownerState.modes.takeIf { ownerFollows },
             volume = ownerState.volume,
             volumeFor = ownerState.volumeFor,
-            // With several computers the chain button is the phone's: every display of the group moves together.
-            canLink = if (several) displays.count { it.on } > 1 else base.canLink,
+            // With several computers the chain is the group's: every display of every computer moves together.
+            canLink = if (several) displays.count { it.on && !it.away } > 1 else base.canLink,
             linked = if (several) _ui.value.chain else base.linked,
             linkOwner = "",
         )
@@ -563,10 +682,11 @@ object Remote {
         _ui.update { it.copy(state = merged, computer = merged.computer.ifBlank { it.computer }) }
         changed()
         // The owner of the selected display must have it selected too, so its modes and volume follow.
-        if (selected != null && !ownerFollows && System.currentTimeMillis() - selectSentAt > 1500) {
-            selectSentAt = System.currentTimeMillis()
+        // Asked once for each display chosen here: asking again whenever the computer differs fought the person using its panel.
+        if (selected != null && !ownerFollows && selected.id != followedId) {
             sendTo(selected.owner, JSONObject().put("type", "select").put("display", selected.key))
         }
+        followedId = selected?.id
     }
 
     /** The message to the computer with this device id (the one connected through, or a link); false when it is not reachable. */
@@ -656,9 +776,123 @@ object Remote {
         _ui.update { it.copy(searching = true) }
         scope.launch {
             val found = Discovery.search(appContext)
-            _ui.update { it.copy(found = found, searching = false) }
+            _ui.update { it.copy(found = found, searching = false, cable = Discovery.cableUp()) }
             autoConnect()
+            preferCable()
             syncLinks()
+        }
+    }
+
+    /**
+     * The computer this phone is connected through, when it answers on the cable and the phone reaches it by Wi-Fi (or the cable went and the
+     * phone still aims at it): the connection moves. A screen being shared is not interrupted for that, unless the connection is already lost.
+     */
+    private fun preferCable() {
+        val now = _ui.value
+        if (!wanted || now.gateway.isEmpty() || now.host == null) return
+        val f = now.found.firstOrNull { it.deviceId == now.gateway } ?: return
+        if (f.host == now.host) return
+        // The cable went while the connection used it: back to Wi-Fi at once. A screen being shown goes on by the new connection.
+        val cableGone = cableHost && !Discovery.isCable(now.host) && !f.wired
+        val leaveCable = Discovery.avoidCable && !f.wired && Discovery.isCable(now.host)
+        if ((f.wired && !Discovery.avoidCable) || leaveCable || cableGone || !now.ready) {
+            // The computer showing this screen puts up its waiting picture before the connection moves.
+            if (MirrorService.active.value && now.ready) MirrorService.tellSwitch(if (f.wired) "usb" else "wifi")
+            choose(f.host, f.port, f.name, viaGroup = now.groupMode)
+        }
+    }
+
+    private var tetherOffered = false   // turning tethering on was already offered (or it was turned off on purpose) for this plug
+    private var unpluggedFor = 0
+
+    /** Asked from the computer that shows this screen: go by Wi-Fi (USB tethering goes off) or by the cable (it goes on). */
+    fun switchLink(to: String) {
+        Discovery.avoidCable = to == "wifi"
+        val (plugged, tethering) = UsbTether.state(appContext)
+        if (to == "usb" && !plugged && !Discovery.cableUp()) return
+        tetherOffered = true   // the person chose: nothing is turned on again by itself while the cable stays in
+        UsbTether.clear(appContext)
+        if (tethering != (to == "usb") && MirrorControl.enabled) UsbTether.open(appContext, on = to == "usb")
+        follow(to == "usb")
+    }
+
+    private var followJob: Job? = null
+
+    /** Moves the connection to the cable (or off it) as soon as that network is there: short searches that end at the right answer. */
+    private fun follow(toCable: Boolean) {
+        followJob?.cancel()
+        followJob = scope.launch {
+            val began = android.os.SystemClock.elapsedRealtime()
+            var reached = 0L   // when the connection was first aimed at the right network
+            android.util.Log.i("Mirror", "Moving to ${if (toCable) "the cable" else "Wi-Fi"}")
+            while (wanted && android.os.SystemClock.elapsedRealtime() - began < 30_000) {
+                // The network takes a moment to appear or go; if it does not (tethering could not be switched), search anyway after a while.
+                if (Discovery.cableUp() == toCable || android.os.SystemClock.elapsedRealtime() - began > 5_000) {
+                    val gateway = _ui.value.gateway
+                    val found = Discovery.search(appContext, 900) { it.deviceId == gateway && Discovery.isCable(it.host) == toCable }
+                    if (found.isNotEmpty()) {
+                        _ui.update { it.copy(found = found, cable = Discovery.cableUp()) }
+                        preferCable()
+                    }
+                    val now = _ui.value
+                    val host = now.host
+                    if (host != null && Discovery.isCable(host) == toCable) {
+                        val clock = android.os.SystemClock.elapsedRealtime()
+                        if (now.phase == Phase.Connected) { android.util.Log.i("Mirror", "Moved in ${clock - began} ms"); break }
+                        // A first try on a network that was not ready yet can hang for half a minute: try again soon.
+                        if (reached == 0L) reached = clock
+                        else if (clock - reached > 2_500) {
+                            reached = clock
+                            val f = now.found.firstOrNull { it.deviceId == gateway }
+                            if (f != null) choose(f.host, f.port, f.name, viaGroup = now.groupMode)
+                        }
+                    }
+                }
+                delay(250)
+            }
+        }
+    }
+
+    private var cableJob: Job? = null
+    /** Whether the connection to the computer was opened on the cable. */
+    private var cableHost = false
+
+    /** Notices the cable coming or going (the phone is told nothing about it), and looks for the computers again when it does. */
+    private fun watchCable() {
+        if (cableJob?.isActive == true) return
+        cableJob = scope.launch {
+            var last = false
+            var tries = 0
+            while (true) {
+                delay(1000)
+                // Plugged into a computer with tethering off: the person is offered to turn it on (Android lets only them do it).
+                val (plugged, tethering) = UsbTether.state(appContext)
+                // Switching tethering makes the cable blink: only a cable out for a while counts as unplugged.
+                unpluggedFor = if (plugged) 0 else unpluggedFor + 1
+                if (unpluggedFor >= 8) { tetherOffered = false; Discovery.avoidCable = false }
+                if (wanted && plugged && !tethering && !tetherOffered) {
+                    tetherOffered = true
+                    if (MirrorControl.enabled) {
+                        // With the Accessibility service on, the page opens and the switch is turned on by itself; if Android did not let it (screen off, say), the notification is the way.
+                        UsbTether.open(appContext)
+                        scope.launch {
+                            delay(4000)
+                            if (UsbTether.armedUntil != 0L) { UsbTether.armedUntil = 0; UsbTether.offer(appContext) }
+                        }
+                    } else UsbTether.offer(appContext)
+                }
+                if (!plugged || tethering) UsbTether.clear(appContext)
+                val up = Discovery.cableUp()
+                if (up != last) {
+                    last = up
+                    tries = 0
+                    _ui.update { it.copy(cable = up) }
+                    if (wanted) follow(up)
+                    continue
+                }
+                // The cable is up but no computer has answered on it yet (the computer takes seconds to set its adapter up): keep asking for a minute.
+                if (up && wanted && tries < 40 && _ui.value.found.none { it.wired }) { tries++; search() }
+            }
         }
     }
 
@@ -668,6 +902,7 @@ object Remote {
         val (h, p) = clean.split(':').let { if (it.size == 2) it[0] to (it[1].toIntOrNull() ?: port) else clean to port }
         if (h.isEmpty()) return
         val sameComputer = h == savedHost
+        cableHost = Discovery.isCable(h)
         val known = name ?: pairedList().firstOrNull { it.host == h }?.name
         val edit = prefs.edit().putString("host", h).putInt("port", p)
         if (known != null) edit.putString("computer", known) else if (!sameComputer) edit.remove("computer")
@@ -698,7 +933,7 @@ object Remote {
         changed()
         _ui.update {
             it.copy(phase = Phase.Choose, host = null, computer = null, state = null, gateway = "", target = "", available = emptyMap(), verification = "",
-                paired = pairedList(), inGroup = inGroup, group = groupList(), mode = "none", ready = false, enrolling = false)
+                paired = pairedList(), inGroup = inGroup, groupName = MyDevices.groupName(), group = groupList(), mode = "none", ready = false, enrolling = false)
         }
         closeLinks()
         holders += "app"
@@ -728,7 +963,7 @@ object Remote {
                     val v = pendingBrightness.remove(key) ?: continue
                     if (severalSources && _ui.value.chain) {
                         // Chain: every display of the group goes to the same level.
-                        for (d in latest?.displays.orEmpty().filter { it.on && it.ready }) sendDisplay(d.id, JSONObject().put("type", "brightness").put("value", v))
+                        for (d in latest?.displays.orEmpty().filter { it.on && it.ready && !it.away }) sendDisplay(d.id, JSONObject().put("type", "brightness").put("value", v))
                     } else sendDisplay(key, JSONObject().put("type", "brightness").put("value", v))
                 }
                 delay(70)
@@ -760,14 +995,16 @@ object Remote {
 
     fun select(display: String) {
         selectedId = display
-        selectSentAt = System.currentTimeMillis()   // sent right below: rebuild() must not send it again
+        followedId = display   // sent right below: rebuild() must not send it again
         rebuild()
         sendDisplay(display, JSONObject().put("type", "select"))
     }
     fun link(on: Boolean) {
         if (severalSources) {
-            // The chain across the group is the phone's own: the displays of every computer follow one slider.
+            // The chain is one for the whole group: every computer is told, and they pass it on to each other.
+            chainHeldUntil = System.currentTimeMillis() + 3000
             prefs.edit().putBoolean("chain", on).apply()
+            for (owner in present) sendTo(owner, JSONObject().put("type", "link").put("on", on))
             _ui.update { it.copy(chain = on) }
             rebuild()
         } else send(JSONObject().put("type", "link").put("on", on))
@@ -885,7 +1122,171 @@ object Remote {
     fun setClipboardShare(on: Boolean) {
         prefs.edit().putBoolean("clipboardShare", on).apply()
         _ui.update { it.copy(clipboard = on) }
-        SyncService.update(appContext, on)
+        SyncService.update(appContext, needsService())
+    }
+
+    // ---- This screen's brightness, set from the computers ----
+
+    /** The menu's switch. The first time, Android asks to let the app change system settings. */
+    fun setScreenShare(on: Boolean) {
+        // Switched off by hand while spacedesk is showing: it stays off until spacedesk connects again.
+        declined = !on && usedBy.isNotEmpty()
+        prefs.edit().putBoolean("screenByAuto", false).apply()
+        switchScreen(on)
+    }
+
+    private fun switchScreen(on: Boolean) {
+        if (on && !ScreenShare.allowed(appContext)) {
+            show("Allow SwitchMonitor to change system settings, then turn this on again.")
+            ScreenShare.ask(appContext)
+            return
+        }
+        if (on) prefs.edit().putInt("screenMode", ScreenShare.mode(appContext)).apply()
+        prefs.edit().putBoolean("screenShare", on).apply()
+        _ui.update { it.copy(screen = on) }
+        if (on) watchScreen() else {
+            ScreenShare.unwatch(appContext)
+            ScreenShare.restore(appContext, prefs.getInt("screenMode", 1))
+        }
+        tellScreen()
+        SyncService.update(appContext, needsService())
+    }
+
+    private fun needsService() = _ui.value.clipboard || _ui.value.screen || _ui.value.screenAuto || _ui.value.presence
+
+    // ---- Presence: what this phone hears of the home network, for the computers ----
+
+    private var presenceJob: Job? = null
+    private var presenceAwake: android.os.PowerManager.WakeLock? = null
+
+    /** The location permission is asked by the screen before this is turned on. */
+    fun setPresence(on: Boolean) {
+        prefs.edit().putBoolean("presence", on).apply()
+        _ui.update { it.copy(presence = on) }
+        if (on) startPresence() else {
+            stopPresence()
+            sendToAll(JSONObject().put("type", "presence").put("on", false).toString())
+        }
+        SyncService.update(appContext, needsService())
+    }
+
+    private fun startPresence() {
+        if (presenceJob?.isActive == true) return
+        // The phone is read while it is carried around with the screen off.
+        presenceAwake = appContext.getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "SwitchMonitor:presence").apply { acquire() }
+        val wifi = appContext.getSystemService(android.net.wifi.WifiManager::class.java)
+        presenceJob = scope.launch {
+            // With the screen off Android stops measuring the connection, so the signal is read from network scans.
+            // Android allows an app four scans every two minutes.
+            var asked = 0L
+            var sent = 0L
+            var warned = false
+            while (true) {
+                if (android.os.SystemClock.elapsedRealtime() - asked >= 31_000) {
+                    asked = android.os.SystemClock.elapsedRealtime()
+                    @Suppress("DEPRECATION") runCatching { wifi.startScan() }
+                }
+                delay(5000)
+                runCatching {
+                    @Suppress("DEPRECATION") val info = wifi.connectionInfo
+                    val home = info?.bssid
+                    if (home == null || home == "02:00:00:00:00:00") {
+                        if (!warned) show("Presence needs Location turned on and allowed for SwitchMonitor.")
+                        warned = true
+                        return@runCatching
+                    }
+                    val name = info.ssid.trim('"')
+                    val now = android.os.SystemClock.elapsedRealtimeNanos() / 1000
+                    // Only the access points of the network the phone is on.
+                    @Suppress("DEPRECATION") val heard = wifi.scanResults.filter { (it.BSSID == home || it.SSID == name) && now - it.timestamp < 45_000_000 }
+                    val newest = heard.maxOfOrNull { it.timestamp } ?: return@runCatching
+                    if (newest - sent < 10_000_000) return@runCatching
+                    sent = newest
+                    val aps = JSONObject()
+                    for (ap in heard) aps.put(ap.BSSID, ap.level)
+                    sendToAll(JSONObject().put("type", "presence").put("on", true).put("aps", aps).toString())
+                }
+            }
+        }
+    }
+
+    private fun stopPresence() {
+        presenceJob?.cancel(); presenceJob = null
+        presenceAwake?.let { if (it.isHeld) it.release() }
+        presenceAwake = null
+    }
+
+    private fun sendToAll(text: String) {
+        if (verified) socket?.send(text)
+        for (link in links.values) link.send(text)
+    }
+
+    // ---- On by itself while this device is a spacedesk screen ----
+
+    /** Computers that say their spacedesk display is this device. */
+    private val usedBy = HashSet<String>()
+    private var declined = false
+    private var offLater: Job? = null
+
+    fun setScreenAuto(on: Boolean) {
+        if (on && !ScreenShare.allowed(appContext)) {
+            show("Allow SwitchMonitor to change system settings, then turn this on again.")
+            ScreenShare.ask(appContext)
+            return
+        }
+        prefs.edit().putBoolean("screenAuto", on).apply()
+        _ui.update { it.copy(screenAuto = on) }
+        declined = false
+        if (!on) {
+            offLater?.cancel()
+            if (prefs.getBoolean("screenByAuto", false) && _ui.value.screen) switchScreen(false)
+        }
+        tellScreen()   // the computers answer whether this device is their spacedesk display
+        SyncService.update(appContext, needsService())
+    }
+
+    @Synchronized private fun screenUse(computer: String, used: Boolean) {
+        if (used) usedBy += computer else usedBy -= computer
+        if (!_ui.value.screenAuto) return
+        offLater?.cancel()
+        if (usedBy.isNotEmpty()) {
+            if (_ui.value.screen || declined || !ScreenShare.allowed(appContext)) return
+            prefs.edit().putBoolean("screenByAuto", true).apply()
+            switchScreen(true)
+        } else offLater = scope.launch {
+            delay(5000)   // a connection that drops and comes back does not flicker the screen
+            if (usedBy.isNotEmpty()) return@launch
+            declined = false
+            if (prefs.getBoolean("screenByAuto", false) && _ui.value.screen) {
+                prefs.edit().putBoolean("screenByAuto", false).apply()
+                switchScreen(false)
+            }
+        }
+    }
+
+    private var screenTold = -1
+
+    private fun watchScreen() = ScreenShare.watch(appContext) { if (ScreenShare.percent(appContext) != screenTold) tellScreen() }
+
+    private fun screenMessage(): String {
+        screenTold = ScreenShare.percent(appContext)
+        return JSONObject().put("type", "screen").put("on", _ui.value.screen && ScreenShare.allowed(appContext)).put("percent", screenTold)
+            .put("auto", _ui.value.screenAuto)
+            .put("w", ScreenShare.size(appContext).first).put("h", ScreenShare.size(appContext).second).toString()
+    }
+
+    /** Every computer connected hears how this screen is (or that it is no longer offered). */
+    private fun tellScreen() {
+        val text = screenMessage()
+        if (verified) socket?.send(text)
+        for (link in links.values) link.send(text)
+    }
+
+    private fun screenAsked(percent: Int) {
+        if (!_ui.value.screen) return
+        screenTold = percent
+        ScreenShare.set(appContext, percent)
     }
 
     /** Something was copied on this phone (the app's clipboard listener): it goes out when sharing is on. */
@@ -1040,13 +1441,14 @@ object Remote {
             val webSocket: WebSocket = secure   // every send below is encrypted
             if (secure.keyed && !encrypted) return   // after the key exchange only encrypted frames count
             val m = try { JSONObject(text) } catch (_: Exception) { return }
-            if (!secure.keyed && m.optString("type") != "challenge") return   // before the keys only the challenge is believed
+            if (!secure.keyed && m.optString("type") != "challenge" && m.optString("type") != "reveal") return   // before the keys only the challenge is believed
             when (m.optString("type")) {
-                "challenge" -> {
+                "challenge" -> if (!secure.keyed) secure.start(m)?.let { show(it); secure.close(1000, null) }
+                "reveal" -> {
                     if (secure.keyed) return
-                    val problem = secure.start(m)
+                    val problem = secure.reveal(m)
                     if (problem != null) { show(problem); secure.close(1000, null); return }
-                    challenge = m.optString("nonce")
+                    challenge = secure.nonce
                     _ui.update { it.copy(verification = secure.verification, ready = true) }
                     if (MyDevices.inGroup()) {
                         // A member of the group signs the challenge with its key: no token, no code. It tells what it knows of the
@@ -1062,12 +1464,27 @@ object Remote {
                     val t = savedHost?.let { tokenFor(prefs.getString("computer", null), it) } ?: return
                     signInWithToken(webSocket, t)
                 }
+                "bye" -> if (verified) {
+                    byeAt[_ui.value.gateway] = System.currentTimeMillis()
+                    socket?.close(1000, null)
+                    lost()   // connects through another computer of the group, or waits for this one
+                }
+                "screenUse" -> if (verified) screenUse(_ui.value.gateway, m.optBoolean("used"))
+                "screenSet" -> if (verified) screenAsked(m.optInt("percent"))
+                "mirrorAck" -> if (verified) MirrorService.ack(_ui.value.gateway, m.optLong("id"))
+                "mirrorStop" -> if (verified) MirrorService.stopFrom(_ui.value.gateway)
+                "mirrorLink" -> if (verified && MirrorService.isTarget(_ui.value.gateway)) switchLink(m.optString("to"))
+                "mirrorCodec" -> if (verified) MirrorService.useJpegFrom(_ui.value.gateway)
+                "mirrorKey" -> if (verified) MirrorService.keyFrom(_ui.value.gateway)
+                "mirrorInput" -> if (verified) MirrorControl.handle(_ui.value.gateway, m)
+                "locate" -> if (verified) { if (m.optBoolean("on")) Locator.start(appContext, _ui.value.gateway) else Locator.stop(false) }
+                "mirrorRequest" -> if (verified) MirrorRequest.ask(appContext, _ui.value.gateway, MyDevices.computers().firstOrNull { it.deviceId == _ui.value.gateway }?.name ?: m.optString("name"))
                 "apps" -> if (verified) appsArrived(_ui.value.gateway, m)
                 "clip" -> if (verified) clipboardArrived(m.optString("text"))
                 "blob" -> if (verified) Transfers.onBlob(appContext, m)
-                "group" -> if (verified) { MyDevices.merge(m.optJSONArray("members"), m.optJSONArray("revoked")); groupChanged() }
+                "group" -> if (verified) { MyDevices.merge(m.optJSONArray("members"), m.optJSONArray("revoked"), m.optJSONObject("name")); groupChanged() }
                 "memberWelcome" -> {
-                    MyDevices.merge(m.optJSONArray("members"), m.optJSONArray("revoked"))
+                    MyDevices.merge(m.optJSONArray("members"), m.optJSONArray("revoked"), m.optJSONObject("name"))
                     groupChanged()
                     val theirs = m.optString("deviceId")
                     val mine = memberNonce
@@ -1081,6 +1498,9 @@ object Remote {
                     prefs.edit().putString("computer", name).apply()
                     _ui.update { it.copy(phase = Phase.Connected, computer = name, group = groupList(), gateway = theirs) }
                     flushQueue()
+                    webSocket.send(MirrorService.modelMessage().toString())
+                    MirrorService.reconnected(_ui.value.gateway)
+                    if (_ui.value.screen || _ui.value.screenAuto) webSocket.send(screenMessage())
                     links.remove(theirs)?.close()   // the computer connected through is not also a link
                     startGroupLoop()
                     scope.launch { if (_ui.value.found.isEmpty()) search() else syncLinks() }
@@ -1134,6 +1554,9 @@ object Remote {
                     savedHost?.let { keep(m.optString("computer").ifBlank { it }, it, savedPort, null) }   // its address may have changed
                     _ui.update { it.copy(phase = Phase.Connected, computer = m.optString("computer")) }
                     flushQueue()
+                    webSocket.send(MirrorService.modelMessage().toString())
+                    MirrorService.reconnected(_ui.value.gateway)
+                    if (_ui.value.screen || _ui.value.screenAuto) webSocket.send(screenMessage())
                 }
                 "state" -> {
                     if (!verified) return
@@ -1164,7 +1587,10 @@ object Remote {
                         savedHost?.let { dropToken(prefs.getString("computer", null), it) }
                         _ui.update { it.copy(phase = Phase.NeedCode, state = null) }
                     }
-                    show(m.optString("error"))
+                    // A computer with an older version does not know the background messages (presence, the screen): nothing to tell the person.
+                    val problem = m.optString("error")
+                    if (Regex("^Unknown command \\\"(presence|screen|mirror\\w*)\\\"").containsMatchIn(problem)) return
+                    show(problem)
                 }
             }
         }
@@ -1180,9 +1606,9 @@ object Remote {
 
         private fun nonce(): String = android.util.Base64.encodeToString(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }, android.util.Base64.NO_WRAP)
 
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost()
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (secure === socket) closed(_ui.value.gateway, null); lost() }
 
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost()
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { if (secure === socket) closed(_ui.value.gateway, t); lost() }
 
         private fun lost() {
             if (secure !== socket) return

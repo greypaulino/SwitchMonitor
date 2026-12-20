@@ -150,7 +150,10 @@ public sealed class AppPlacer
     private readonly AppPlacementStore store;
     private readonly Func<string, (int Left, int Top, int Width, int Height)?> areaOf;
     private readonly WinEventProc callback;
-    private readonly IntPtr showHook, frontHook;
+    private readonly IntPtr showHook, frontHook, moveHook;
+    private readonly HashSet<IntPtr> userPlaced = [];   // windows the person dragged or resized: no longer touched
+    private readonly Dictionary<IntPtr, (string Exe, (int Left, int Top, int Width, int Height) Area, long Stamp)> homes = [];   // where the person put a program's main window
+    private long stamp;
     private readonly string ownExe = SceneStore.AppName(Environment.ProcessPath ?? "switchmonitor.exe");
     private readonly HashSet<IntPtr> busy = [];
     private readonly AppUsage usage;
@@ -166,6 +169,7 @@ public sealed class AppPlacer
         callback = OnWindow;   // kept in a field: Windows calls it for as long as the hooks live
         showHook = SetWinEventHook(EventObjectShow, EventObjectShow, IntPtr.Zero, callback, 0, 0, WinEventOutOfContext | WinEventSkipOwnProcess);
         frontHook = SetWinEventHook(EventSystemForeground, EventSystemForeground, IntPtr.Zero, callback, 0, 0, WinEventOutOfContext | WinEventSkipOwnProcess);
+        moveHook = SetWinEventHook(EventSystemMoveSizeStart, EventSystemMoveSizeEnd, IntPtr.Zero, callback, 0, 0, WinEventOutOfContext | WinEventSkipOwnProcess);
     }
 
     public void Stop()
@@ -174,20 +178,89 @@ public sealed class AppPlacer
         usage.Save();
         if (showHook != IntPtr.Zero) UnhookWinEvent(showHook);
         if (frontHook != IntPtr.Zero) UnhookWinEvent(frontHook);
+        if (moveHook != IntPtr.Zero) UnhookWinEvent(moveHook);
     }
 
     private void OnWindow(IntPtr hookHandle, uint eventType, IntPtr window, int objectId, int childId, uint thread, uint time)
     {
         if (objectId != 0 || childId != 0 || window == IntPtr.Zero) return;
+        if (eventType is EventSystemMoveSizeStart or EventSystemMoveSizeEnd) { OnUserMove(window, eventType == EventSystemMoveSizeEnd); return; }
         if (eventType == EventSystemForeground && AppLinker.ExeOf(window) is { } front) usage.Record(front);
         if (store.IsEmpty) return;
-        if (GetAncestor(window, GaRoot) != window || GetWindow(window, GwOwner) != IntPtr.Zero) return;   // a main window, not a dialog of one
+        if (GetAncestor(window, GaRoot) != window) return;
+        bool owned = GetWindow(window, GwOwner) != IntPtr.Zero;
         long style = GetWindowLongPtr(window, GwlStyle).ToInt64(), extended = GetWindowLongPtr(window, GwlExStyle).ToInt64();
-        if ((style & WsVisible) == 0 || (extended & WsExToolWindow) != 0) return;   // no tooltips, menus or hidden helpers
+        if ((style & WsVisible) == 0) return;
+        bool tool = (extended & WsExToolWindow) != 0;
+        // A dialog, a palette, a panel that comes out of the program (it has a frame: no tooltips or menus): it stays on the display of its program.
+        bool sub = owned || tool;
+        if (sub && (style & (WsCaption | WsThickFrame)) == 0) return;
         string? exe = AppLinker.ExeOf(window);
         if (exe is null || exe == ownExe || store.PlaceOf(exe) is null) return;
         lock (busy) { if (!busy.Add(window)) return; }
-        _ = PlaceAsync(window, exe);
+        _ = sub ? KeepOnDisplayAsync(window, exe) : PlaceAsync(window, exe);
+    }
+
+    /// <summary>The person began (or ended) dragging a window: what they do with it is theirs. A program's main window put on another display becomes that program's home.</summary>
+    private void OnUserMove(IntPtr window, bool ended)
+    {
+        if (GetAncestor(window, GaRoot) != window) return;
+        lock (homes)
+        {
+            if (userPlaced.Count > 400) userPlaced.Clear();
+            userPlaced.Add(window);
+            if (!ended || GetWindow(window, GwOwner) != IntPtr.Zero || AppLinker.ExeOf(window) is not { } exe || store.PlaceOf(exe) is null) return;
+            if (WorkAreaOf(window) is { } area) homes[window] = (exe, area, ++stamp);
+        }
+    }
+
+    private bool UserMoved(IntPtr window) { lock (homes) return userPlaced.Contains(window); }
+
+    /// <summary>The display a program's windows open on: the one its main window was moved to by the person, otherwise the one chosen for it.</summary>
+    private (int Left, int Top, int Width, int Height)? HomeOf(string exe, string display)
+    {
+        lock (homes)
+        {
+            foreach (var dead in homes.Where(h => !IsWindow(h.Key)).Select(h => h.Key).ToArray()) { homes.Remove(dead); userPlaced.Remove(dead); }
+            var chosen = homes.Values.Where(h => h.Exe == exe).OrderByDescending(h => h.Stamp).Select(h => ((int, int, int, int)?)h.Area).FirstOrDefault();
+            if (chosen is not null) return chosen;
+        }
+        return areaOf(display);
+    }
+
+    /// <summary>A dialog or panel of a program that opened outside that program's display is brought in (centered on its main window, or on the display), unless the person moved it.</summary>
+    private async Task KeepOnDisplayAsync(IntPtr window, string exe)
+    {
+        try
+        {
+            foreach (int wait in new[] { 250, 900 })
+            {
+                await Task.Delay(wait);
+                if (!IsWindow(window) || UserMoved(window) || store.PlaceOf(exe) is not { } place || HomeOf(exe, place.Display) is not { } area) return;
+                if (!GetWindowRect(window, out var rect) || IsIconic(window) || IsZoomed(window)) return;
+                int width = rect.Right - rect.Left, height = rect.Bottom - rect.Top;
+                if (width < 60 || height < 40 || Inside(rect, area)) continue;
+                int x, y;
+                IntPtr owner = GetWindow(window, GwOwner);
+                if (owner != IntPtr.Zero && GetWindowRect(owner, out var host) && Inside(host, area))
+                {
+                    x = host.Left + ((host.Right - host.Left) - width) / 2;
+                    y = host.Top + ((host.Bottom - host.Top) - height) / 2;
+                }
+                else { x = area.Left + (area.Width - width) / 2; y = area.Top + (area.Height - height) / 2; }
+                x = Math.Clamp(x, area.Left, Math.Max(area.Left, area.Left + area.Width - width));
+                y = Math.Clamp(y, area.Top, Math.Max(area.Top, area.Top + area.Height - height));
+                SetWindowPos(window, IntPtr.Zero, x, y, width, height, SwpNoZOrder | SwpNoActivate | SwpNoSize);
+            }
+        }
+        finally { lock (busy) busy.Remove(window); }
+    }
+
+    private static (int Left, int Top, int Width, int Height)? WorkAreaOf(IntPtr window)
+    {
+        IntPtr monitor = MonitorFromWindow(window, 2);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        return monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) ? (info.Work.Left, info.Work.Top, info.Work.Right - info.Work.Left, info.Work.Bottom - info.Work.Top) : null;
     }
 
     /// <summary>This program's own window opened (its events are not delivered to it): placed like any other program.</summary>
@@ -205,7 +278,7 @@ public sealed class AppPlacer
             foreach (int wait in new[] { 350, 1200, 2500 })
             {
                 await Task.Delay(wait);
-                if (!IsWindow(window) || store.PlaceOf(exe) is not { } place || areaOf(place.Display) is not { } area) return;
+                if (!IsWindow(window) || UserMoved(window) || store.PlaceOf(exe) is not { } place || HomeOf(exe, place.Display) is not { } area) return;
                 Apply(window, place.Mode, area);
             }
         }
@@ -259,17 +332,21 @@ public sealed class AppPlacer
         SetWindowPos(window, IntPtr.Zero, x, y, width, height, SwpNoZOrder | SwpNoActivate);
     }
 
-    private const uint EventObjectShow = 0x8002, EventSystemForeground = 0x0003;
+    private const uint EventObjectShow = 0x8002, EventSystemForeground = 0x0003, EventSystemMoveSizeStart = 0x000A, EventSystemMoveSizeEnd = 0x000B;
     private const uint WinEventOutOfContext = 0x0000, WinEventSkipOwnProcess = 0x0002;
     private const uint GaRoot = 2, GwOwner = 4;
     private const int GwlStyle = -16, GwlExStyle = -20;
-    private const long WsVisible = 0x10000000, WsExToolWindow = 0x80;
-    private const uint SwpNoZOrder = 0x0004, SwpNoActivate = 0x0010;
+    private const long WsVisible = 0x10000000, WsExToolWindow = 0x80, WsCaption = 0x00C00000, WsThickFrame = 0x00040000;
+    private const uint SwpNoZOrder = 0x0004, SwpNoActivate = 0x0010, SwpNoSize = 0x0001;
     private const int SwMaximize = 3, SwShowMinNoActive = 7, SwRestore = 9;
 
     private delegate void WinEventProc(IntPtr hook, uint eventType, IntPtr window, int objectId, int childId, uint thread, uint time);
 
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
+
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module, WinEventProc callback, uint processId, uint threadId, uint flags);

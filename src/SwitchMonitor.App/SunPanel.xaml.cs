@@ -25,9 +25,13 @@ public partial class SunPanel : Window
     private readonly DispatcherTimer starTimer = new() { Interval = StarHold };
     private readonly DispatcherTimer mainTimer = new() { Interval = MainHold };
     private DateTime hiddenAt = DateTime.MinValue;
+    private bool openedByArrival;   // opened by itself for a computer that arrived: it closes by itself after
+    private readonly DispatcherTimer arrivalClose = new() { Interval = TimeSpan.FromSeconds(2.5) };
     private DateTime stepDown;
     private DateTime lastHoldStep;
     private bool starHeld;
+
+    private ChainNotice? chainNotice;
 
     public SunPanel(SunPanelViewModel model)
     {
@@ -50,7 +54,32 @@ public partial class SunPanel : Window
             CloseModes();
             CloseInputs();
         };
-        MouseEnter += (_, _) => idle.Stop();
+        MouseEnter += (_, _) => { idle.Stop(); openedByArrival = false; arrivalClose.Stop(); };
+        IsVisibleChanged += (_, _) => model.PanelOpen = IsVisible;
+        model.DeviceArrived += rows =>
+        {
+            bool closed = !IsVisible || closing;
+            MarkLayoutShift();
+            if (closed) { openedByArrival = true; Open(activate: false); }
+            arrivalClose.Stop();
+            if (openedByArrival) idle.Stop();
+            GrowRows(rows, delay: closed ? 220 : 0);
+        };
+        model.DeviceLeaving += rows =>
+        {
+            if (rows.Count == 0) return;
+            bool closed = !IsVisible || closing;
+            MarkLayoutShift();
+            if (closed) { openedByArrival = true; Open(activate: false); }
+            arrivalClose.Stop();
+            if (openedByArrival) idle.Stop();
+        };
+        model.RowsLeaving += rows => { MarkLayoutShift(); ShrinkRows(rows); };
+        model.ArrivalEnded += () => { if (openedByArrival) arrivalClose.Start(); };
+        // After a departure there is nothing to read: it closes sooner than after an arrival.
+        model.DepartureEnded += () => { if (openedByArrival && !IsMouseOver) HidePanel(320); };
+        model.ChainSwitched += on => { if (!IsVisible) (chainNotice ??= new ChainNotice()).Flash(on); };
+        arrivalClose.Tick += (_, _) => { arrivalClose.Stop(); if (openedByArrival && !IsMouseOver && !ModesPopup.IsMouseOver && !InputsPopup.IsMouseOver) HidePanel(520); };
         MouseLeave += (_, _) => RestartIdle();
         PreviewMouseDown += (_, _) => RestartIdle();
         SizeChanged += (_, _) => { Place(); MoveHighlight(animate: false); Theme.RoundWindow(this, Theme.PanelCornerRadius(Translucent), Translucent); };
@@ -90,17 +119,21 @@ public partial class SunPanel : Window
         model.Rows.CollectionChanged += (_, _) => MarkLayoutShift();
     }
 
-    // The rows move under a pointer that stays still when a display of another computer is read (its slider appears) or the list is
-    // rebuilt: WPF then reports "mouse entered" on whichever row is there now, which must not select it (the highlight jumped to the
-    // local display right after something was done on a remote one). Only a pointer that moved afterwards selects by hovering.
-    private long layoutShiftAt;
-    private Point pointerAtShift;
+    // Rows move under a pointer that stays still (a display of another computer appears or grows in, the panel is placed again),
+    // and WPF reports that as the pointer moving over another row. Only a pointer that moved on the SCREEN selects by hovering:
+    // positions inside the window change when the window itself moves, so they cannot tell.
+    private CursorPoint pointerAtShift;
 
-    private void MarkLayoutShift()
-    {
-        layoutShiftAt = Environment.TickCount64;
-        pointerAtShift = Mouse.GetPosition(this);
-    }
+    private void MarkLayoutShift() => GetCursorPos(out pointerAtShift);
+
+    private bool PointerStayedStill() =>
+        GetCursorPos(out var now) && Math.Abs(now.X - pointerAtShift.X) <= 3 && Math.Abs(now.Y - pointerAtShift.Y) <= 3;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct CursorPoint { public int X, Y; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out CursorPoint point);
 
     private SunPanelViewModel Model => (SunPanelViewModel)DataContext;
 
@@ -185,8 +218,50 @@ public partial class SunPanel : Window
         Open(activate);
     }
 
+    private ItemsControl ShownRows => Model.Linked ? LinkedList : RowList;
+
+    /// <summary>The rows of a computer that left fold away: the arrival backwards. They go from the list right after.</summary>
+    private void ShrinkRows(IReadOnlyList<SunRow> rows)
+    {
+        foreach (var row in rows)
+        {
+            if (ShownRows.ItemContainerGenerator.ContainerFromItem(row) is not FrameworkElement box || box.ActualHeight <= 0) continue;
+            box.ClipToBounds = true;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+            box.BeginAnimation(OpacityProperty, new DoubleAnimation(box.Opacity, 0, TimeSpan.FromMilliseconds(260)));
+            box.BeginAnimation(MaxHeightProperty, new DoubleAnimation(box.ActualHeight, 0, TimeSpan.FromMilliseconds(330)) { BeginTime = TimeSpan.FromMilliseconds(60), EasingFunction = ease });
+        }
+    }
+
+    /// <summary>The arriving rows make their room smoothly: the panel grows upward from the tray.</summary>
+    private void GrowRows(IReadOnlyList<SunRow> rows, int delay)
+    {
+        UpdateLayout();
+        foreach (var row in rows)
+        {
+            if (ShownRows.ItemContainerGenerator.ContainerFromItem(row) is not FrameworkElement box || box.ActualHeight <= 0) continue;
+            double height = box.ActualHeight;
+            box.ClipToBounds = true;
+            box.MaxHeight = 0;
+            box.Opacity = 0;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+            var grow = new DoubleAnimation(0, height, TimeSpan.FromMilliseconds(520)) { BeginTime = TimeSpan.FromMilliseconds(delay), EasingFunction = ease };
+            grow.Completed += (_, _) =>
+            {
+                box.BeginAnimation(MaxHeightProperty, null);
+                box.MaxHeight = double.PositiveInfinity;
+                box.ClipToBounds = false;
+            };
+            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(520)) { BeginTime = TimeSpan.FromMilliseconds(delay + 120) };
+            fade.Completed += (_, _) => { box.BeginAnimation(OpacityProperty, null); box.Opacity = 1; };
+            box.BeginAnimation(MaxHeightProperty, grow);
+            box.BeginAnimation(OpacityProperty, fade);
+        }
+    }
+
     private void Open(bool activate = true)
     {
+        chainNotice?.Hide();
         closing = false;
         // Laid out and placed while still invisible, so it never flashes where it was last (or at its default place)
         // before moving above the tray: that was the "first try fails, then it comes out again" glitch.
@@ -195,7 +270,8 @@ public partial class SunPanel : Window
         Slide.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty, null);
         Slide.Y = 14;
         ShowActivated = activate;
-        if (!IsVisible) Show();
+        parked = !IsVisible;
+        if (parked) { Left = -32000; Top = -32000; Show(); }
         UpdateLayout();
         Place();
         if (activate)
@@ -205,20 +281,46 @@ public partial class SunPanel : Window
             TakeForeground(new System.Windows.Interop.WindowInteropHelper(this).Handle);
             Focus();
         }
-        Slide.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty,
-            new DoubleAnimation(14, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = Ease });
-        BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(170)));
+        if (parked) AfterFrames(2, () => { parked = false; if (closing) return; Place(); MarkLayoutShift(); Enter(); });
+        else Enter();
+        MarkLayoutShift();
         RestartIdle();
         outsideClicks.Start();
         _ = Model.RefreshAsync();
         Dispatcher.BeginInvoke(() => MoveHighlight(animate: false), DispatcherPriority.Loaded);
     }
 
-    /// <summary>Closes with a short slide down and fade, then hides.</summary>
-    public void HidePanel()
+    private bool parked;   // shown off the screen until its first frame is drawn
+
+    private void Enter()
+    {
+        Slide.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty,
+            new DoubleAnimation(14, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = Ease });
+        BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(190)));
+    }
+
+    /// <summary>Runs <paramref name="then"/> after this many frames have been drawn.</summary>
+    private static void AfterFrames(int frames, Action then)
+    {
+        EventHandler? tick = null;
+        tick = (_, _) =>
+        {
+            if (--frames > 0) return;
+            CompositionTarget.Rendering -= tick;
+            then();
+        };
+        CompositionTarget.Rendering += tick;
+    }
+
+    /// <summary>Closes with a slide down and fade, then hides (slower when it closes by itself).</summary>
+    public void HidePanel() => HidePanel(150);
+
+    private void HidePanel(int milliseconds)
     {
         if (!IsVisible || closing) return;
         closing = true;
+        openedByArrival = false;
+        arrivalClose.Stop();
         outsideClicks.Stop();
         CloseModes();
         CloseInputs();
@@ -228,15 +330,16 @@ public partial class SunPanel : Window
         mainTimer.Stop();
         Model.Closed();
         hiddenAt = DateTime.UtcNow;
-        var fade = new DoubleAnimation(Opacity, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+        var length = TimeSpan.FromMilliseconds(milliseconds);
+        var fade = new DoubleAnimation(Opacity, 0, length) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
         fade.Completed += (_, _) =>
         {
             if (!closing) return;   // opened again meanwhile
-            closing = false;
-            Hide();
+            // The empty frame must be on the screen before hiding, or it is what flashes the next time.
+            AfterFrames(2, () => { if (!closing) return; closing = false; Hide(); });
         };
         Slide.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty,
-            new DoubleAnimation(Slide.Y, 12, TimeSpan.FromMilliseconds(150)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } });
+            new DoubleAnimation(Slide.Y, 12, length) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } });
         BeginAnimation(OpacityProperty, fade);
     }
 
@@ -249,6 +352,7 @@ public partial class SunPanel : Window
     /// <summary>Bottom right of the work area, just above the taskbar (where the notification area usually is).</summary>
     private void Place()
     {
+        if (parked) return;
         var area = SystemParameters.WorkArea;
         double inset = Translucent ? 12 : 4;   // the card sits at the same spot with or without its transparent margin
         Left = area.Right - ActualWidth - inset;
@@ -611,7 +715,7 @@ public partial class SunPanel : Window
 
     private void RowHover(object sender, MouseEventArgs e)
     {
-        if (Environment.TickCount64 - layoutShiftAt < 1500 && (Mouse.GetPosition(this) - pointerAtShift).Length < 2) return;   // the rows moved, not the pointer
+        if (PointerStayedStill()) return;   // the rows moved, not the pointer
         if (sender is FrameworkElement { Tag: SunRow row }) Model.Select(row);
     }
 

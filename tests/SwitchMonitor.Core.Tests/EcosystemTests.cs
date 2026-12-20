@@ -85,6 +85,39 @@ internal static class EcosystemTests
     }
 
     [Test]
+    public static void TheGroupNameIsSignedByAComputerAndTheNewestSpreads()
+    {
+        string pa = Temp(), pb = Temp(), pc = Temp();
+        try
+        {
+            var a = new Ecosystem(pa, NewId(), "Desk");
+            var b = new Ecosystem(pb, NewId(), "Laptop");
+            var c = new Ecosystem(pc, NewId(), "Pixel", "phone");
+            var now = DateTimeOffset.UtcNow;
+            Assert.True(a.SetGroupName("Home", now), "naming creates the group");
+            a.Admit(b.DeviceId, b.Name, b.Kind, b.PublicKey, now);
+            a.Admit(c.DeviceId, c.Name, c.Kind, c.PublicKey, now);
+            b.Join(a.Export());
+            c.Join(a.Export());
+            Assert.Equal("Home", c.GroupName);
+            Assert.Equal("Home", new Ecosystem(pa, a.DeviceId, "Desk").GroupName, "kept on disk");
+            Assert.True(!c.SetGroupName("Mine", now.AddSeconds(1)), "a phone does not name the group");
+
+            var old = a.Export()["name"]!.DeepClone();
+            Assert.True(b.SetGroupName("Studio", now.AddSeconds(5)));
+            a.Merge(null, null, b.Export()["name"]);
+            Assert.Equal("Studio", a.GroupName);
+            Assert.True(!a.Merge(null, null, old) && a.GroupName == "Studio", "an older name does not come back");
+
+            var forged = b.Export()["name"]!.DeepClone().AsObject();
+            forged["name"] = "Intruder";
+            forged["at"] = now.AddSeconds(60).ToUnixTimeMilliseconds();
+            Assert.True(!a.Merge(null, null, forged) && a.GroupName == "Studio", "a changed name needs a new signature");
+        }
+        finally { foreach (string p in new[] { pa, pb, pc }) File.Delete(p); }
+    }
+
+    [Test]
     public static void ThousandsOfForgedCertificatesAreNotAllChecked()
     {
         string pa = Temp(), pb = Temp();

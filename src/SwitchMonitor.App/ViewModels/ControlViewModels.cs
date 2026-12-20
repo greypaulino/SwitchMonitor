@@ -146,7 +146,7 @@ public sealed class SliderControlViewModel(MonitorViewModel owner, MonitorFeatur
             Raise(nameof(ValueText));
             if (fromSlider) SyncShown();
             else GlideShown();
-            if (!publishing) ScheduleWrite(this.value);
+            if (!publishing) { movedHere = Environment.TickCount64; ScheduleWrite(this.value); }
         }
     }
 
@@ -264,6 +264,7 @@ public sealed class SliderControlViewModel(MonitorViewModel owner, MonitorFeatur
     public void Follow(uint raw)
     {
         if (levelTop == 0) return;
+        if (Math.Abs(Value * levelTop / 100.0 - raw) <= 0.5) return;   // what is shown already is that step
         publishing = true;
         try { Value = raw * 100.0 / levelTop; }
         finally { publishing = false; }
@@ -281,6 +282,29 @@ public sealed class SliderControlViewModel(MonitorViewModel owner, MonitorFeatur
         if (percent is not double p) return;
         loaded = p;
         Publish();
+    }
+
+    private long movedHere;
+    private int ownerLatest = -1;
+    private bool ownerPending;
+
+    /// <summary>A value published by the display's computer. Not while it is being moved here: its answers lag behind the hand.</summary>
+    public void FollowOwner(int percent)
+    {
+        ownerLatest = percent;
+        if (IsUnread || ownerPending) return;
+        long wait = 2000 - (Environment.TickCount64 - movedHere);
+        if (wait <= 0) { if (levelTop == 0 || Math.Abs(percent - Value) * levelTop >= 100) Show(percent, null); }
+        else _ = FollowOwnerLaterAsync((int)wait);
+    }
+
+    /// <summary>The computer publishes only changes: its last one is shown once the hand has left, never dropped.</summary>
+    private async Task FollowOwnerLaterAsync(int wait)
+    {
+        ownerPending = true;
+        await Task.Delay(wait);
+        ownerPending = false;
+        FollowOwner(ownerLatest);
     }
 
     /// <summary>Used by brightness shortcuts: moves the slider at once; the write follows the usual short debounce.</summary>

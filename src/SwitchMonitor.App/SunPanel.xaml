@@ -172,7 +172,7 @@
                               Visibility="{Binding Unlinked, Converter={StaticResource BoolToVisibility}}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate DataType="{x:Type vm:SunRow}">
-                            <Border x:Name="RowBox" Background="Transparent" Padding="10,8" MouseWheel="RowWheel" MouseEnter="RowHover"
+                            <Border x:Name="RowBox" Background="Transparent" Padding="10,8" MouseWheel="RowWheel" MouseMove="RowHover"
                                     MouseLeftButtonDown="RowClick" Tag="{Binding}">
                                 <StackPanel>
                                     <DockPanel>
@@ -212,10 +212,15 @@
                                             </Button.Template>
                                         </Button>
                                         <Border DockPanel.Dock="Left" Background="#26FFFFFF" CornerRadius="5" Padding="5,1" Margin="0,0,7,0" VerticalAlignment="Center"
-                                                Visibility="{Binding IsRemote, Converter={StaticResource BoolToVisibility}}" ToolTip="On another computer">
+                                                Visibility="{Binding ShowsRemote, Converter={StaticResource BoolToVisibility}}" ToolTip="On another computer">
                                             <TextBlock Text="REMOTE" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" />
                                         </Border>
-                                        <TextBlock x:Name="RowName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                        <!-- The name; a computer that just arrived shows it in this place for a moment, cross-faded -->
+                                        <Grid VerticalAlignment="Center">
+                                            <TextBlock x:Name="RowName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock x:Name="RowArrival" Text="{Binding ArrivalText}" TextTrimming="CharacterEllipsis" Opacity="0" IsHitTestVisible="False"
+                                                       Foreground="#FF7FD27F" />
+                                        </Grid>
                                     </DockPanel>
                                     <Grid x:Name="RowSliderBox" Margin="18,6,0,0">
                                         <Slider x:Name="RowSlider" Minimum="0" Maximum="100" Value="{Binding Level, Mode=TwoWay}" IsEnabled="{Binding IsReady}"
@@ -232,14 +237,45 @@
                                 <DataTrigger Binding="{Binding HasInputs}" Value="False">
                                     <Setter TargetName="InputsButton" Property="ToolTip" Value="{x:Null}" />
                                 </DataTrigger>
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding IsReady}" Value="False" />
-                                        <Condition Binding="{Binding IsOff}" Value="False" />
-                                    </MultiDataTrigger.Conditions>
+                                <DataTrigger Binding="{Binding ShowsBone}" Value="True">
                                     <Setter TargetName="RowSlider" Property="Visibility" Value="Hidden" />
                                     <Setter TargetName="RowBone" Property="Visibility" Value="Visible" />
-                                </MultiDataTrigger>
+                                    <DataTrigger.ExitActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="RowSlider" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.45" />
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </DataTrigger.ExitActions>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding ShowsArrival}" Value="True">
+                                    <DataTrigger.EnterActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="RowName" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.25" />
+                                                <DoubleAnimation Storyboard.TargetName="RowArrival" Storyboard.TargetProperty="Opacity" To="1" BeginTime="0:0:0.2" Duration="0:0:0.45" />
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </DataTrigger.EnterActions>
+                                    <DataTrigger.ExitActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="RowArrival" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.8" />
+                                                <DoubleAnimation Storyboard.TargetName="RowName" Storyboard.TargetProperty="Opacity" To="1" BeginTime="0:0:0.65" Duration="0:0:0.8" />
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </DataTrigger.ExitActions>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsAway}" Value="True">
+                                    <Setter TargetName="RowArrival" Property="Foreground" Value="#FFC4C4C4" />
+                                    <!-- Contact lost: everything of the row turns grey until it answers again or goes -->
+                                    <DataTrigger.EnterActions>
+                                        <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="RowBox" Storyboard.TargetProperty="Opacity" To="0.38" Duration="0:0:0.45" /></Storyboard></BeginStoryboard>
+                                    </DataTrigger.EnterActions>
+                                    <DataTrigger.ExitActions>
+                                        <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="RowBox" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.45" /></Storyboard></BeginStoryboard>
+                                    </DataTrigger.ExitActions>
+                                </DataTrigger>
                                 <DataTrigger Binding="{Binding IsOff}" Value="True">
                                     <!-- Not active: no row at all (the moon icon in the heading lists it) -->
                                     <Setter TargetName="RowBox" Property="Visibility" Value="Collapsed" />
@@ -257,10 +293,10 @@
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Right" DataContext="{Binding LeadRow}" Text="{Binding ValueText}" Style="{StaticResource SunValue}"
                                        VerticalAlignment="Top" />
-                            <ItemsControl ItemsSource="{Binding LinkedRows}">
+                            <ItemsControl x:Name="LinkedList" ItemsSource="{Binding LinkedRows}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:SunRow}">
-                                        <DockPanel Margin="0,1,0,3">
+                                        <DockPanel x:Name="LinkedRow" Margin="0,1,0,3">
                                             <TextBlock DockPanel.Dock="Right" Style="{StaticResource PreferredStar}" />
                                             <Button DockPanel.Dock="Right" Style="{StaticResource MainMark}" PreviewMouseLeftButtonDown="MainMarkDown" PreviewMouseLeftButtonUp="MainMarkUp" MouseRightButtonUp="MainMarkRightClick" Margin="0,0,10,0"
                                                     IsEnabled="{Binding CanBeMain}" ToolTip="{Binding MainToolTip}" ToolTipService.ShowOnDisabled="True"
@@ -268,8 +304,30 @@
                                             <Ellipse Style="{StaticResource SunDot}" />
                                             <TextBlock Text="{Binding Glyph}" Style="{StaticResource Glyph}" FontSize="13" Margin="0,1,8,0"
                                                        Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <Grid VerticalAlignment="Center">
+                                                <TextBlock x:Name="LinkedName" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock x:Name="LinkedArrival" Text="{Binding ArrivalText}" TextTrimming="CharacterEllipsis" Opacity="0" IsHitTestVisible="False" Foreground="#FF7FD27F" />
+                                            </Grid>
                                         </DockPanel>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding ShowsArrival}" Value="True">
+                                                <DataTrigger.EnterActions>
+                                                    <BeginStoryboard><Storyboard>
+                                                        <DoubleAnimation Storyboard.TargetName="LinkedName" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.25" />
+                                                        <DoubleAnimation Storyboard.TargetName="LinkedArrival" Storyboard.TargetProperty="Opacity" To="1" BeginTime="0:0:0.2" Duration="0:0:0.45" />
+                                                    </Storyboard></BeginStoryboard>
+                                                </DataTrigger.EnterActions>
+                                                <DataTrigger.ExitActions>
+                                                    <BeginStoryboard><Storyboard>
+                                                        <DoubleAnimation Storyboard.TargetName="LinkedArrival" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.8" />
+                                                        <DoubleAnimation Storyboard.TargetName="LinkedName" Storyboard.TargetProperty="Opacity" To="1" BeginTime="0:0:0.65" Duration="0:0:0.8" />
+                                                    </Storyboard></BeginStoryboard>
+                                                </DataTrigger.ExitActions>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsAway}" Value="True">
+                                                <Setter TargetName="LinkedRow" Property="Opacity" Value="0.38" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>

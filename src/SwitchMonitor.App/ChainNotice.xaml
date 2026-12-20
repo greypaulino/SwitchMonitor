@@ -1,0 +1,22 @@
+<Window x:Class="SwitchMonitor.App.ChainNotice"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SwitchMonitor chain" Width="400" SizeToContent="Height"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize"
+        ShowInTaskbar="False" Topmost="True" ShowActivated="False" Focusable="False" IsHitTestVisible="False"
+        Foreground="{StaticResource TextBrush}" FontFamily="Segoe UI" FontSize="13">
+    <!-- The brightness panel's card with one line: the chain was switched from another device -->
+    <Border x:Name="Card" Margin="8" CornerRadius="16" Background="{DynamicResource BackdropBrush}" BorderBrush="#30FFFFFF" BorderThickness="1">
+        <Border.RenderTransform>
+            <TranslateTransform x:Name="Slide" />
+        </Border.RenderTransform>
+        <Grid>
+            <Rectangle x:Name="GlowRect" Fill="{DynamicResource GlowBrush}" RadiusX="15" RadiusY="15" />
+            <StackPanel Orientation="Horizontal" Margin="18,16">
+                <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#4CD97B" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <TextBlock Text="&#xE71B;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <TextBlock x:Name="Words" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

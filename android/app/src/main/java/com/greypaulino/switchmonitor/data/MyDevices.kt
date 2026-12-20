@@ -70,6 +70,22 @@ internal object MyDevices {
     private var id: String? = null
     private val certs = LinkedHashMap<String, Member>()
     private val revoked = HashMap<String, Revoked>()
+    private var naming: JSONObject? = null   // the group's name, signed by the computer that set it (newest counts)
+
+    /** What the person called the group ("" until a computer names it). */
+    @Synchronized fun groupName(): String = naming?.optString("name") ?: ""
+
+    private fun mergeName(o: JSONObject?): Boolean {
+        val eco = id ?: return false
+        o ?: return false
+        val name = o.optString("name")
+        val at = o.optLong("at")
+        if (name.isEmpty() || name.length > 40 || at <= (naming?.optLong("at") ?: 0L) || at > System.currentTimeMillis() + 172_800_000L) return false
+        val issuer = certs[o.optString("issuer")]?.takeIf { active(it) && it.isComputer } ?: return false
+        if (!verifyWith(issuer.key, "name|$eco|${issuer.deviceId}|$at|$name", o.optString("sig"))) return false
+        naming = o
+        return true
+    }
 
     lateinit var deviceId: String
         private set
@@ -152,8 +168,9 @@ internal object MyDevices {
         val newId = payload.optString("id")
         if (id != null || newId.length != 32) return false
         id = newId
-        certs.clear(); revoked.clear()
+        certs.clear(); revoked.clear(); naming = null
         mergeLocked(payload.optJSONArray("members"), payload.optJSONArray("revoked"))
+        mergeName(payload.optJSONObject("name"))
         val mine = certs[deviceId]
         if (mine == null || !active(mine) || mine.key != publicKey) {
             id = null; certs.clear(); revoked.clear()
@@ -165,6 +182,7 @@ internal object MyDevices {
 
     @Synchronized fun leave() {
         id = null
+        naming = null
         certs.clear(); revoked.clear()
         save()
     }
@@ -181,17 +199,19 @@ internal object MyDevices {
     }
 
     /** Takes in the members and revocations another member sent (each one checked). The phone leaves by itself when it was taken out. */
-    @Synchronized fun merge(members: JSONArray?, revocations: JSONArray?) {
+    @Synchronized fun merge(members: JSONArray?, revocations: JSONArray?, named: JSONObject? = null) {
         if (id == null) return
-        if (mergeLocked(members, revocations)) save()
+        val changed = mergeLocked(members, revocations)
+        if (mergeName(named) || changed) save()
         val mine = certs[deviceId]
-        if (mine != null && !active(mine)) { id = null; certs.clear(); revoked.clear(); save() }
+        if (mine != null && !active(mine)) { id = null; naming = null; certs.clear(); revoked.clear(); save() }
     }
 
     /** What to send a computer: every certificate and revocation known. */
     @Synchronized fun export(): JSONObject = JSONObject()
         .put("members", JSONArray().also { a -> certs.values.forEach { a.put(it.toJson()) } })
         .put("revoked", JSONArray().also { a -> revoked.values.forEach { a.put(it.toJson()) } })
+        .put("name", naming)
 
     private fun active(c: Member) = revoked[c.deviceId]?.let { c.at > it.at } ?: true
 
@@ -253,6 +273,7 @@ internal object MyDevices {
             if (saved.length != 32) return
             id = saved
             mergeLocked(o.optJSONArray("members"), o.optJSONArray("revoked"))
+            mergeName(o.optJSONObject("name"))
             val mine = certs[deviceId]
             if (mine == null || mine.key != publicKey) { id = null; certs.clear(); revoked.clear() }
         } catch (_: Exception) { id = null; certs.clear(); revoked.clear() }

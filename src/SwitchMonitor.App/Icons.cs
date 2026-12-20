@@ -25,6 +25,7 @@ public static class Icons
     // Display types
     public const string BuiltIn = "";        // DeviceLaptopNoPic
     public const string External = "";       // TVMonitor
+    public const string Phone = "\uE8EA";       // CellPhone
     public const string ExternalOff = "";    // DeviceMonitorNoPic
 
     /// <summary>

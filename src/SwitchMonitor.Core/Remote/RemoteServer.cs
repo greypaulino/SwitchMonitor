@@ -30,6 +30,20 @@ public interface IRemoteHost
     /// <summary>Runs one command from a paired phone; returns an error text for the phone, or null.</summary>
     Task<string?> CommandAsync(string type, JsonElement message);
 
+    /// <summary>A computer of the group says it is closing or going to sleep (<paramref name="deviceId"/> is proved by its sign-in).</summary>
+    void ByeEvent(string deviceId) { }
+
+    /// <summary>A phone or tablet offers its screen's brightness ("screen" message), or stops offering it.</summary>
+    void ScreenEvent(string phoneId, string phoneName, JsonElement message) { }
+
+    /// <summary>What a phone hears of the home network now: the access point and its strength.</summary>
+    void PresenceEvent(string phoneId, string phoneName, JsonElement message) { }
+    /// <summary>A phone shows its screen here: a "mirrorFrame" (one picture) or "mirror" with on:false. It must not block.</summary>
+    void MirrorEvent(string phoneId, string phoneName, JsonElement message) { }
+
+    /// <summary>That phone or tablet is no longer connected.</summary>
+    void ScreenGone(string phoneId) { }
+
     /// <summary>Mouse and keyboard events of a paired COMPUTER that shares its input with this one (<paramref name="deviceId"/> is that computer).</summary>
     void InputEvent(JsonElement message, string? deviceId) { }
 
@@ -222,6 +236,23 @@ public sealed class RemoteServer : IDisposable
             await SendAsync(client.Socket, client.Sending, json);
     }
 
+    /// <summary>Sends to a computer over the connection it opened to this one (the way back when this one has no link to it).</summary>
+    public async Task<bool> SendToComputerAsync(string deviceId, JsonObject message)
+    {
+        var client = clients.Values.FirstOrDefault(c => c.Phone.IsComputer && c.Phone.DeviceId == deviceId && c.Socket.State == WebSocketState.Open);
+        if (client is null) return false;
+        await SendAsync(client.Socket, client.Sending, message.ToJsonString());
+        return true;
+    }
+
+    /// <summary>Sends to every computer connected to this one: those this one has no link of its own to are reached too.</summary>
+    public async Task SendToComputersAsync(JsonObject message)
+    {
+        string json = message.ToJsonString();
+        foreach (var client in clients.Values.Where(c => c.Phone.IsComputer && c.Socket.State == WebSocketState.Open))
+            await SendAsync(client.Socket, client.Sending, json);
+    }
+
     /// <summary>The phones connected now (id and name), where a file can be sent.</summary>
     public IReadOnlyList<PairedPhone> PhonesOnline => clients.Values.Where(c => !c.Phone.IsComputer).Select(c => c.Phone).ToArray();
 
@@ -235,6 +266,13 @@ public sealed class RemoteServer : IDisposable
     }
 
     /// <summary>Sends the state to every connected phone (called by the app when something changed).</summary>
+    /// <summary>Tells everyone connected (phones and computers) that this computer is closing or going to sleep.</summary>
+    public async Task ByeAsync()
+    {
+        string json = new JsonObject { ["type"] = "bye" }.ToJsonString();
+        await Task.WhenAll(clients.Values.Select(c => SendAsync(c.Socket, c.Sending, json)));
+    }
+
     public async Task BroadcastAsync(JsonObject state)
     {
         if (clients.IsEmpty) return;
@@ -354,7 +392,7 @@ public sealed class RemoteServer : IDisposable
         try
         {
             using var channelKey = SecureChannel.NewKey();
-            await SendAsync(socket, sending, Message("challenge", new JsonObject { ["nonce"] = nonce, ["version"] = SecureChannel.Version, ["ecdh"] = SecureChannel.PublicKeyOf(channelKey) }));
+            await SendAsync(socket, sending, Message("challenge", new JsonObject { ["nonce"] = nonce, ["version"] = SecureChannel.Version, ["commit"] = SecureChannel.CommitmentOf(SecureChannel.PublicKeyOf(channelKey)) }));
             while (socket.State == WebSocketState.Open && !cancel.IsCancellationRequested)
             {
                 if (client is null && errors >= MaxSignInErrors) break;
@@ -373,7 +411,14 @@ public sealed class RemoteServer : IDisposable
                 if (type == "key")
                 {
                     // The other side's half of the key exchange: from the next message on, everything is encrypted.
-                    if (SecureChannel.Of(socket) is not null || !SecureChannel.ServerAccept(socket, channelKey, nonce, message.TryGetProperty("ecdh", out var theirKey) ? theirKey.GetString() ?? "" : ""))
+                    bool accepted = false;
+                    if (SecureChannel.Of(socket) is null)
+                    {
+                        await sending.WaitAsync(cancel);
+                        try { accepted = await SecureChannel.ServerAcceptAsync(socket, channelKey, nonce, message.TryGetProperty("ecdh", out var theirKey) ? theirKey.GetString() ?? "" : "", cancel); }
+                        finally { sending.Release(); }
+                    }
+                    if (!accepted)
                     {
                         await SendAsync(socket, sending, Error("The key exchange failed."));
                         break;
@@ -544,6 +589,26 @@ public sealed class RemoteServer : IDisposable
                     host.BlobEvent(message, client.Phone.IsComputer ? client.Phone.DeviceId : null);
                     continue;
                 }
+                if (type == "presence")
+                {
+                    if (!client.Phone.IsComputer) host.PresenceEvent(client.Phone.Id, client.Phone.Name, message);
+                    continue;
+                }
+                if (type is "mirrorFrame" or "mirrorVideo" or "mirror" or "mirrorCursor" or "mirrorNote" or "mirrorAudio" or "locateStopped" or "mirrorSwitch" or "mirrorPin" or "mirrorModel")
+                {
+                    if (!client.Phone.IsComputer) host.MirrorEvent(client.Phone.Id, client.Phone.Name, message);
+                    continue;
+                }
+                if (type == "screen")
+                {
+                    if (!client.Phone.IsComputer) host.ScreenEvent(client.Phone.Id, client.Phone.Name, message);
+                    continue;
+                }
+                if (type == "bye")
+                {
+                    if (client.Phone is { IsComputer: true, DeviceId: { } leaver }) host.ByeEvent(leaver);
+                    continue;
+                }
                 if (type == "share")
                 {
                     if (client.Phone is { IsComputer: true, DeviceId: { } mapSender }) host.ShareEvent(message, mapSender);
@@ -554,7 +619,8 @@ public sealed class RemoteServer : IDisposable
                     // A member tells what changed in the group (a device left or was taken out): each entry is checked by its signature.
                     if (ecosystem is not null && client.Phone.Id.StartsWith(MemberPrefix, StringComparison.Ordinal))
                         ecosystem.Merge(message.TryGetProperty("members", out var gm) ? JsonNode.Parse(gm.GetRawText()) : null,
-                            message.TryGetProperty("revoked", out var gr) ? JsonNode.Parse(gr.GetRawText()) : null);
+                            message.TryGetProperty("revoked", out var gr) ? JsonNode.Parse(gr.GetRawText()) : null,
+                            message.TryGetProperty("name", out var gn) ? JsonNode.Parse(gn.GetRawText()) : null);
                     continue;
                 }
                 if (type == "profiles")
@@ -582,6 +648,7 @@ public sealed class RemoteServer : IDisposable
             if (clients.TryRemove(id, out var gone))
             {
                 log.Write(LogLevel.Info, $"Phone \"{gone.Phone.Name}\" disconnected.");
+                if (!gone.Phone.IsComputer && !clients.Values.Any(c => c.Phone.Id == gone.Phone.Id)) host.ScreenGone(gone.Phone.Id);
                 ClientsChanged?.Invoke();
             }
         }
@@ -668,7 +735,7 @@ public sealed class RemoteServer : IDisposable
             if (message.TryGetProperty("revoked", out var r)) revoked = JsonNode.Parse(r.GetRawText());
         }
         catch (JsonException) { }
-        ecosystem.Merge(members, revoked);
+        ecosystem.Merge(members, revoked, message.TryGetProperty("name", out var named) ? JsonNode.Parse(named.GetRawText()) : null);
         if (theirNonce.Length is < 16 or > 128 || !ecosystem.Verify(deviceId, $"member:{nonce}:{theirNonce}:{deviceId}" + Tail(socket), signature) || ecosystem.Find(deviceId) is not { } cert)
         {
             await SendAsync(socket, sending, Error("This device is not in the ecosystem (or was removed).", "notMember"));
@@ -681,6 +748,7 @@ public sealed class RemoteServer : IDisposable
             ["signature"] = ecosystem.SignText($"server:{theirNonce}:{nonce}:{ecosystem.DeviceId}" + Tail(socket)),
             ["members"] = export["members"]!.DeepClone(),
             ["revoked"] = export["revoked"]!.DeepClone(),
+            ["name"] = export["name"]?.DeepClone(),
             ["computer"] = host.ComputerName
         }));
         return new PairedPhone(MemberPrefix + cert.DeviceId, cert.Name, "", DateTimeOffset.Now, cert.IsComputer ? "computer" : "phone", cert.IsComputer ? cert.DeviceId : null);
@@ -740,7 +808,7 @@ public sealed class RemoteServer : IDisposable
             lastDiscovery[asker] = nowTicks;
             byte[] answer = Encoding.UTF8.GetBytes(new JsonObject
             {
-                ["app"] = "SwitchMonitor", ["computer"] = host.ComputerName, ["port"] = Port,
+                ["app"] = "SwitchMonitor", ["computer"] = host.ComputerName, ["port"] = Port, ["group"] = ecosystem?.GroupName ?? "",
                 ["deviceId"] = ecosystem?.DeviceId ?? DeviceIdentity.Id, ["protocol"] = Protocol, ["ecosystem"] = ecosystem?.Id
             }.ToJsonString());
             try { await udp.SendAsync(answer, received.RemoteEndPoint, cancel); }

@@ -14,8 +14,10 @@ namespace SwitchMonitor.Core.Remote;
 /// </summary>
 public sealed class PeerClient : IDisposable
 {
-    public static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(5);
-    public static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(3);
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(10);
+    /// <summary>Heard this recently: safe to hand it the mouse.</summary>
+    public static readonly TimeSpan AliveWithin = TimeSpan.FromSeconds(7);
 
     private readonly PairedComputer computer;
     private readonly byte[]? token;
@@ -42,6 +44,24 @@ public sealed class PeerClient : IDisposable
     }
 
     public PairedComputer Computer => computer;
+
+    /// <summary>Connected and answering right now (stricter than <see cref="Connected"/>, which waits <see cref="StaleAfter"/>).</summary>
+    public bool Alive => Connected && DateTime.UtcNow - lastHeard < AliveWithin;
+
+    /// <summary>Raised (on a worker thread) with the shared mouse and keyboard messages the other computer sends back over this link.</summary>
+    public event Action<JsonObject>? InputReceived;
+
+    /// <summary>Raised (on a worker thread) with the group settings the other computer sends back over this link.</summary>
+    public event Action<JsonObject>? ShareReceived;
+
+    private readonly SemaphoreSlim wake = new(0, 1);
+
+    /// <summary>The other computer just showed it is there (it signed in here, or was found on the network): do not wait to try again.</summary>
+    public void RetryNow()
+    {
+        if (Connected) return;
+        try { wake.Release(); } catch (SemaphoreFullException) { }
+    }
 
     /// <summary>Signed in and heard from within <see cref="StaleAfter"/>.</summary>
     public bool Connected { get; private set; }
@@ -202,6 +222,20 @@ public sealed class PeerClient : IDisposable
 
     // ---- The connection ----
 
+    /// <summary>The other computer said goodbye: drop the link now, and give it a moment to be really gone before trying again.</summary>
+    public void Farewell()
+    {
+        farewell = true;
+        State = null;
+        socket?.Abort();
+    }
+
+    /// <summary>The other computer said goodbye over this link.</summary>
+    public event Action? Farewelled;
+
+    private volatile bool farewell;
+    private static readonly TimeSpan FarewellPause = TimeSpan.FromSeconds(6);
+
     private async Task RunAsync(CancellationToken cancel)
     {
         int attempt = 0;
@@ -220,9 +254,16 @@ public sealed class PeerClient : IDisposable
             }
             SetConnected(false);
             if (Unpaired || cancel.IsCancellationRequested) break;
-            // 1 s growing to 30 s, with a little randomness so computers that start together do not knock in step.
-            double seconds = Math.Min(30, Math.Pow(2, Math.Min(attempt++, 5))) * (0.8 + random.NextDouble() * 0.4);
-            try { await Task.Delay(TimeSpan.FromSeconds(seconds), cancel); } catch (OperationCanceledException) { break; }
+            // 1 s growing to 10 s, with a little randomness so computers that start together do not knock in step.
+            double seconds = Math.Min(10, Math.Pow(2, Math.Min(attempt++, 4))) * (0.8 + random.NextDouble() * 0.4);
+            if (farewell)
+            {
+                farewell = false;
+                attempt = 0;
+                try { await Task.Delay(FarewellPause, cancel); } catch (OperationCanceledException) { break; }
+                continue;
+            }
+            try { if (await wake.WaitAsync(TimeSpan.FromSeconds(seconds), cancel)) attempt = 0; } catch (OperationCanceledException) { break; }
         }
     }
 
@@ -248,7 +289,7 @@ public sealed class PeerClient : IDisposable
                 {
                     ["type"] = "member", ["deviceId"] = ecosystem.DeviceId, ["nonce"] = myNonce,
                     ["signature"] = ecosystem.SignText($"member:{serverNonce}:{myNonce}:{ecosystem.DeviceId}" + tail),
-                    ["members"] = known["members"]!.DeepClone(), ["revoked"] = known["revoked"]!.DeepClone()
+                    ["members"] = known["members"]!.DeepClone(), ["revoked"] = known["revoked"]!.DeepClone(), ["name"] = known["name"]?.DeepClone()
                 }.ToJsonString());
                 while (true)
                 {
@@ -256,7 +297,7 @@ public sealed class PeerClient : IDisposable
                     string type = (string?)reply["type"] ?? "";
                     if (type == "error") throw new InvalidOperationException((string?)reply["error"] ?? "Refused.");   // not "unpaired": it may just not know us yet
                     if (type != "memberWelcome") continue;
-                    ecosystem.Merge(reply["members"], reply["revoked"]);
+                    ecosystem.Merge(reply["members"], reply["revoked"], reply["name"]);
                     string theirId = (string?)reply["deviceId"] ?? "";
                     if (computer.DeviceId is not null && theirId != computer.DeviceId) throw new InvalidOperationException("Another computer answered.");
                     if (!ecosystem.Verify(theirId, $"server:{myNonce}:{serverNonce}:{theirId}" + tail, (string?)reply["signature"] ?? ""))
@@ -286,6 +327,7 @@ public sealed class PeerClient : IDisposable
         }
 
         socket = web;
+        WentSilent = false;
         lastHeard = DateTime.UtcNow;
         SetConnected(true);
         using var ping = CancellationTokenSource.CreateLinkedTokenSource(cancel);
@@ -304,9 +346,19 @@ public sealed class PeerClient : IDisposable
                         State = message;
                         Changed?.Invoke();
                         break;
+                    case "bye":
+                        Farewell();
+                        Farewelled?.Invoke();
+                        break;
+                    case "input":
+                        InputReceived?.Invoke(message);
+                        break;
+                    case "share":
+                        ShareReceived?.Invoke(message);
+                        break;
                     case "group":
                         // The other computer (a member, proved at sign-in) tells what changed in the group.
-                        ecosystem?.Merge(message["members"], message["revoked"]);
+                        ecosystem?.Merge(message["members"], message["revoked"], message["name"]);
                         break;
                     case "devResult":
                         if (message["id"]?.GetValue<long>() is long answered && waiting.TryRemove(answered, out var pending))
@@ -373,6 +425,9 @@ public sealed class PeerClient : IDisposable
     }
 
     /// <summary>Asks for the state every few seconds; nothing heard for <see cref="StaleAfter"/> closes the connection.</summary>
+    /// <summary>The link was lost because nothing was heard (Wi-Fi), not because the other side closed it.</summary>
+    public bool WentSilent { get; private set; }
+
     private async Task PingLoopAsync(ClientWebSocket web, CancellationToken cancel)
     {
         while (!cancel.IsCancellationRequested)
@@ -380,6 +435,7 @@ public sealed class PeerClient : IDisposable
             await Task.Delay(PingEvery, cancel);
             if (DateTime.UtcNow - lastHeard > StaleAfter)
             {
+                WentSilent = true;
                 SetConnected(false);
                 try { web.Abort(); } catch (ObjectDisposedException) { }
                 return;

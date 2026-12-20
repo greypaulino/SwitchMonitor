@@ -31,6 +31,34 @@ public sealed class MonitorViewModel : ObservableObject
     /// <summary>The computer that owns the display, or null for a display on this computer.</summary>
     public string? ComputerName => Device.Identity.RemoteComputer;
 
+    /// <summary>The screen of a phone or tablet, whose brightness its app sets.</summary>
+    public bool IsPhoneScreen => Device.Identity.Key.StartsWith("phone:", StringComparison.Ordinal);
+
+    private string? attachedDisplay;
+
+    /// <summary>That phone or tablet is also a display of this computer (through spacedesk).</summary>
+    public bool AttachedHere => attachedDisplay is not null;
+
+    /// <summary>The Windows display (GDI name) that phone or tablet shows, or null.</summary>
+    public string? AttachedDisplay
+    {
+        get => attachedDisplay;
+        set
+        {
+            if (attachedDisplay == value) return;
+            attachedDisplay = value;
+            Raise(nameof(AttachedDisplay));
+            Raise(nameof(Subtitle));
+            RaiseMainDisplay();
+        }
+    }
+
+    /// <summary>The Windows display behind this row: what "main display" acts on.</summary>
+    public string GdiName => attachedDisplay ?? Device.Identity.GdiName;
+
+    /// <summary>Shows the "REMOTE" mark: a display of another computer. A phone links straight to each computer, so never one of those.</summary>
+    public bool ShowsRemote => IsRemote && !IsPhoneScreen;
+
     /// <summary>True once the panel has been read from the monitor.</summary>
     public bool IsLoaded => loaded && loading is { IsCompleted: true };
 
@@ -75,6 +103,10 @@ public sealed class MonitorViewModel : ObservableObject
             Raise(name);
     }
 
+    private bool away;
+    /// <summary>Contact with its computer was just lost: its row stays a moment, grey, before it goes.</summary>
+    public bool IsAway { get => away; set => Set(ref away, value); }
+
     private string? panel;
 
     /// <summary>For built-in screens: the panel from its EDID ("CMO XM5XGN156B6 · 15.6″ · 1366×768").</summary>
@@ -89,7 +121,7 @@ public sealed class MonitorViewModel : ObservableObject
     {
         get
         {
-            string gdi = Device.Identity.GdiName;
+            string gdi = GdiName;
             try
             {
                 if (!string.IsNullOrEmpty(gdi) && Services.MainDisplay.Active.Contains(gdi, StringComparer.OrdinalIgnoreCase))
@@ -126,7 +158,8 @@ public sealed class MonitorViewModel : ObservableObject
         ? "Preferred main display: it becomes the main display whenever it is connected. Click to stop preferring it."
         : "Prefer this display as the main display: whenever it is connected, it becomes the main display.";
 
-    public string Subtitle => !Device.IsActive ? "Off — Windows is not using this display"
+    public string Subtitle => IsPhoneScreen && IsControllable ? (AttachedHere ? "Second screen · spacedesk" : "Phone or tablet")
+        : !Device.IsActive ? "Off — Windows is not using this display"
         : IsUnavailable ? (IsRemote ? $"Unavailable on {ComputerName}" : "Unavailable — in use by another computer")
         : !Device.IsControllable ? "No control path on this computer"
         : string.Join(" · ", new[]
@@ -140,7 +173,7 @@ public sealed class MonitorViewModel : ObservableObject
 
     /// <summary>Tooltip of the display: full name and how the app talks to it (ddc-ci, intel-cui, amd-adl, wmi).</summary>
     /// <summary>Laptop screen, external monitor, or one Windows is not using.</summary>
-    public string DisplayGlyph => Device.Identity.IsBuiltIn ? Icons.BuiltIn : Device.IsActive && !IsUnavailable ? Icons.External : Icons.ExternalOff;
+    public string DisplayGlyph => IsPhoneScreen ? Icons.Phone : Device.Identity.IsBuiltIn ? Icons.BuiltIn : Device.IsActive && !IsUnavailable ? Icons.External : Icons.ExternalOff;
 
     public string Details => Device.IsControllable ? $"{Name}\nControlled through {Device.TransportId}" : Name;
 
@@ -714,6 +747,10 @@ public sealed class MonitorViewModel : ObservableObject
     /// <summary>A gradual change wrote a level to this display: the matching slider follows it (nothing is written back).</summary>
     public void FollowLevel(byte code, uint raw) =>
         AllControls.OfType<SliderControlViewModel>().FirstOrDefault(c => c.Feature.Code == code)?.Follow(raw);
+
+    /// <summary>The brightness the display's own computer publishes: the slider of this other computer's copy follows it.</summary>
+    public void FollowOwnerBrightness(int percent) =>
+        AllControls.OfType<SliderControlViewModel>().FirstOrDefault(c => c.Feature.Code == 0x10)?.FollowOwner(percent);
 
     /// <summary>The cover for a change made by hand (the same hooks a profile uses); the cover always comes off.</summary>
     private static WriteOutcome WithCover(TransitionHooks hooks, MonitorDevice device, byte code, Func<MonitorDevice, WriteOutcome> action)

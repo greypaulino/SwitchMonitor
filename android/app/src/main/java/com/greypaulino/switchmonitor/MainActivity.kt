@@ -18,7 +18,60 @@ import com.greypaulino.switchmonitor.ui.StartScreen
 import com.greypaulino.switchmonitor.ui.theme.SwitchMonitorTheme
 
 class MainActivity : ComponentActivity() {
-    private companion object { const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK" }
+    companion object {
+        private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+        /** The screen in front, when there is one. */
+        @Volatile var current: MainActivity? = null
+    }
+
+    // ---- Showing this phone's screen on a computer: Android's own question (and the sound permission before it, once) ----
+
+    private var screenDevice = ""
+    private var screenName = ""
+
+    private val projection = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            com.greypaulino.switchmonitor.data.MirrorService.start(this, result.resultCode, data, screenDevice, screenName)
+            // The computer shows the phone's apps, not this app: out to the home screen.
+            runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+    }
+
+    private val microphone = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { capture() }
+
+    private fun capture() {
+        val projector = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+        projection.launch(
+            if (android.os.Build.VERSION.SDK_INT >= 34) projector.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+            else projector.createScreenCaptureIntent(),
+        )
+    }
+
+    /** Starts showing this screen on [device]. Android asks the person to confirm (the sound permission first, the very first time). */
+    fun shareScreen(device: String, name: String) {
+        screenDevice = device
+        screenName = name
+        val prefs = getSharedPreferences("switchmonitor", MODE_PRIVATE)
+        if (android.os.Build.VERSION.SDK_INT >= 29 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("soundAsked", false)) {
+            prefs.edit().putBoolean("soundAsked", true).apply()
+            microphone.launch(android.Manifest.permission.RECORD_AUDIO)
+        } else capture()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // A computer asked for this screen while the app was not on top.
+        answerScreenRequest()
+    }
+
+    /** Shows the Screen tab for a computer's request; with the capture permission already given over adb, starts without any tap. */
+    fun answerScreenRequest() {
+        val (device, name) = com.greypaulino.switchmonitor.data.MirrorRequest.take() ?: return
+        com.greypaulino.switchmonitor.ui.showShareScreen(device)
+        if (com.greypaulino.switchmonitor.data.MirrorRequest.mayStartAlone(this, device)) shareScreen(device, name)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,6 +89,7 @@ class MainActivity : ComponentActivity() {
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 7)
         Updates.init(this)
         if (intent?.getBooleanExtra("openUpdates", false) == true) Updates.openDialog()
+        if (intent?.getBooleanExtra("tether", false) == true) { intent.removeExtra("tether"); com.greypaulino.switchmonitor.data.UsbTether.open(this) }
         setContent {
             SwitchMonitorTheme {
                 val ui by Remote.ui.collectAsState()
@@ -47,7 +101,7 @@ class MainActivity : ComponentActivity() {
                     // The group, not joined yet: only the code is asked for, whatever the connection does meanwhile.
                     ui.joiningGroup -> JoinGroupScreen(ui)
                     // In the group no computer is chosen: nothing answering = the discovery screen; the first that answers brings the controls.
-                    ui.groupMode -> if (ui.available.isNotEmpty() && state != null) ControlScreen(ui, state) else GroupOfflineScreen(ui)
+                    ui.groupMode -> if (state != null && (ui.available.isNotEmpty() || state.displays.any { it.away })) ControlScreen(ui, state) else GroupOfflineScreen(ui)
                     // One computer, paired by code: the code, then the controls.
                     ui.phase == Phase.Connected && state != null -> ControlScreen(ui, state)
                     // A computer already paired: the control screen right away (last state kept, or placeholders), live once it answers.
@@ -88,10 +142,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("openUpdates", false)) Updates.openDialog()
+        if (intent.getBooleanExtra("tether", false)) { intent.removeExtra("tether"); com.greypaulino.switchmonitor.data.UsbTether.open(this) }
     }
 
     override fun onStart() {
         super.onStart()
+        current = this
         Updates.checkIfDue(this)
         Remote.start()
         (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).addPrimaryClipChangedListener(clipListener)
@@ -99,6 +155,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (current === this) current = null
         (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).removePrimaryClipChangedListener(clipListener)
         Remote.stop()
     }

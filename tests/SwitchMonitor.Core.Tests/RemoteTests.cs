@@ -16,6 +16,8 @@ internal static class RemoteTests
         public void ClipboardEvent(JsonElement message, string? deviceId) => Clips.Add(message.GetProperty("text").GetString() ?? "");
         public List<string> Blobs { get; } = [];
         public void BlobEvent(JsonElement message, string? deviceId) => Blobs.Add($"{message.GetProperty("purpose").GetString()}:{message.GetProperty("index").GetInt32()}/{message.GetProperty("total").GetInt32()}");
+        public List<string> Mirrors { get; } = [];
+        public void MirrorEvent(string phoneId, string phoneName, JsonElement message) => Mirrors.Add(MirrorFrame.TryRead(message, out _, out long id, out byte[] jpeg) ? $"{id}:{jpeg.Length}" : message.GetProperty("type").GetString()!);
         public string ComputerName => "Test PC";
         public string Page => "<html>control page</html>";
         public Task<JsonObject> StateAsync() => Task.FromResult(new JsonObject { ["linked"] = false, ["displays"] = new JsonArray() });
@@ -172,8 +174,49 @@ internal static class RemoteTests
             await Task.Delay(300);
             Assert.Sequence(["file:0/1"], host.Blobs);
             Assert.Sequence(["input:-1", "brightness:20"], host.Commands);
+            // A picture of the phone's screen and its end reach the host; neither is a command.
+            await Send(socket, new { type = "mirrorFrame", session = "s", id = 1, data = Convert.ToBase64String(new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 }) });
+            await Send(socket, new { type = "mirror", on = false });
+            await Task.Delay(300);
+            Assert.Sequence(["1:4", "mirror"], host.Mirrors);
+            Assert.Equal(2, host.Commands.Count);
         }
         finally { File.Delete(path); }
+    }
+
+    [Test]
+    public static void OnlyASmallJpegIsAPictureOfAScreen()
+    {
+        static bool Read(object message) => MirrorFrame.TryRead(JsonSerializer.SerializeToElement(message), out _, out _, out _);
+        string jpeg = Convert.ToBase64String(new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 });
+        Assert.True(Read(new { session = "s", id = 1, data = jpeg }));
+        Assert.True(!Read(new { session = "s", id = 1, data = Convert.ToBase64String(new byte[] { 1, 2, 3, 4 }) }), "not a JPEG");
+        Assert.True(!Read(new { session = "s", id = 1, data = "not base64 !" }));
+        Assert.True(!Read(new { session = "s", id = 1, data = new string('A', MirrorFrame.MaxData + 4) }), "too large");
+        Assert.True(!Read(new { session = "", id = 1, data = jpeg }), "no session");
+        Assert.True(!Read(new { session = "s", id = "1", data = jpeg }), "the number is a number");
+    }
+
+    [Test]
+    public static void OnlyAnnexBVideoOfASaneSizeIsPlayed()
+    {
+        static bool Read(object message) => MirrorFrame.TryReadVideo(JsonSerializer.SerializeToElement(message), out _, out _, out _, out _, out _, out _);
+        string unit = Convert.ToBase64String(new byte[] { 0, 0, 0, 1, 0x67, 0x64, 0, 0x20 });
+        Assert.True(Read(new { session = "s", id = 1, key = true, w = 864, h = 1920, data = unit }));
+        Assert.True(!Read(new { session = "s", id = 1, key = true, w = 864, h = 1920, data = Convert.ToBase64String(new byte[] { 1, 2, 3, 4, 5, 6 }) }), "no start code");
+        Assert.True(!Read(new { session = "s", id = 1, key = true, w = 100000, h = 1920, data = unit }), "too wide");
+        Assert.True(!Read(new { session = "s", id = 1, key = true, w = 864, h = 4, data = unit }), "too small");
+        Assert.True(!Read(new { session = "s", id = 0, key = true, w = 864, h = 1920, data = unit }), "no number");
+        Assert.True(!Read(new { session = "s", id = 1, key = true, w = 864, h = 1920, data = new string('A', MirrorFrame.MaxData + 4) }), "too large");
+        Assert.Equal("Redmi 14C", MirrorFrame.Model(JsonSerializer.SerializeToElement(new { model = "  Redmi 14C\n" })), "the phone's name, cleaned");
+        Assert.Equal("", MirrorFrame.Model(JsonSerializer.SerializeToElement(new { model = 5 })));
+        Assert.Equal("usb", MirrorFrame.Link(JsonSerializer.SerializeToElement(new { link = "usb" })), "how the phone is connected");
+        Assert.Equal("", MirrorFrame.Link(JsonSerializer.SerializeToElement(new { link = "carrier pigeon" })));
+        Assert.True(MirrorFrame.TryReadAudio(JsonSerializer.SerializeToElement(new { session = "s", rate = 24000, data = Convert.ToBase64String(new byte[4800]) }), out _, out int rate, out _, out var pcm) && rate == 24000 && pcm.Length == 4800, "sound of a sane rate");
+        Assert.True(!MirrorFrame.TryReadAudio(JsonSerializer.SerializeToElement(new { session = "s", rate = 5, data = Convert.ToBase64String(new byte[10]) }), out _, out _, out _, out _), "a rate nobody uses");
+        Assert.True(!MirrorFrame.TryReadAudio(JsonSerializer.SerializeToElement(new { session = "s", rate = 24000, data = Convert.ToBase64String(new byte[3]) }), out _, out _, out _, out _), "an odd number of bytes is not 16-bit sound");
+        Assert.Equal("text", MirrorFrame.Cursor(JsonSerializer.SerializeToElement(new { kind = "text" })));
+        Assert.Equal("arrow", MirrorFrame.Cursor(JsonSerializer.SerializeToElement(new { kind = "<script>" })));
     }
 
     [Test]
@@ -298,8 +341,9 @@ internal static class RemoteTests
             {
                 await plain.ConnectAsync(uri, CancellationToken.None);
                 var challenge = await Receive(plain);
-                Assert.True(((string?)challenge["ecdh"] ?? "").Length > 60, "the challenge has the server's key");
-                Assert.Equal(SecureChannel.Version, (int)challenge["version"]!, "version 3");
+                Assert.True(((string?)challenge["commit"] ?? "").Length > 40, "the challenge commits to the server's key");
+                Assert.True(challenge["ecdh"] is null, "the key itself is not shown before the other side's");
+                Assert.Equal(SecureChannel.Version, (int)challenge["version"]!, "version 4");
                 await Send(plain, new { type = "pair", code = "123456", name = "Plain" });
                 Assert.Equal("encrypt", (string?)(await Receive(plain))["code"], "a plain message is refused: encryption is needed");
             }
@@ -309,11 +353,24 @@ internal static class RemoteTests
             {
                 await stripped.ConnectAsync(uri, CancellationToken.None);
                 var challenge = await Receive(stripped);
-                challenge.Remove("ecdh");
+                challenge.Remove("commit");
                 bool refused = false;
                 try { await SecureChannel.StartAsync(stripped, challenge); }
                 catch (InvalidOperationException) { refused = true; }
                 Assert.True(refused, "no key in the challenge: the client stops (no downgrade)");
+            }
+
+            // A server key that is not the announced one (somebody in the middle choosing it late) is refused.
+            using (var swapped = new ClientWebSocket())
+            {
+                await swapped.ConnectAsync(uri, CancellationToken.None);
+                var challenge = await Receive(swapped);
+                using var other = SecureChannel.NewKey();
+                challenge["commit"] = SecureChannel.CommitmentOf(SecureChannel.PublicKeyOf(other));
+                bool refused = false;
+                try { await SecureChannel.StartAsync(swapped, challenge); }
+                catch (InvalidOperationException) { refused = true; }
+                Assert.True(refused, "the revealed key does not match the commitment: the client stops");
             }
 
             // Once the keys are exchanged: what travels is binary and not readable, a frame cannot be replayed or changed,

@@ -226,7 +226,7 @@ public static class BuiltInProbe
         }
     }
 
-    private static string? Adapter(string gdiName)
+    internal static string? Adapter(string gdiName)
     {
         var device = Native.NativeMethods.NewDisplayDevice();
         for (uint i = 0; Native.NativeMethods.EnumDisplayDevices(null, i, ref device, 0); i++, device = Native.NativeMethods.NewDisplayDevice())

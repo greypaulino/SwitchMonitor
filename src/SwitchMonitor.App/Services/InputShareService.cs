@@ -194,7 +194,8 @@ public sealed class InputShareService : ObservableObject, IDisposable
         foreach (var client in Peers()?.ConnectedClients ?? [])
             if (only is null || client.Computer.DeviceId == only)
             {
-                _ = client.SendAsync(new JsonObject { ["type"] = "share", ["op"] = "screens", ["rects"] = rects.DeepClone() });
+                // "ack": this version says "entered" when the pointer arrives, so the other one can tell a dead link at once.
+                _ = client.SendAsync(new JsonObject { ["type"] = "share", ["op"] = "screens", ["rects"] = rects.DeepClone(), ["ack"] = true });
                 if (client.Computer.DeviceId is { } id) SendLayout(id);   // after the screens, so the other end can place them
             }
     }
@@ -219,9 +220,20 @@ public sealed class InputShareService : ObservableObject, IDisposable
                     first = !peerScreens.TryGetValue(deviceId, out var before);
                     changed = first || !before!.SequenceEqual(rects);
                     peerScreens[deviceId] = [.. rects];
+                    if (message.TryGetProperty("ack", out var acks) && acks.ValueKind == JsonValueKind.True) ackPeers.Add(deviceId);
+                    else ackPeers.Remove(deviceId);
                 }
                 if (first) SendScreens(deviceId);   // it may not know this computer's yet
                 if (changed) MapChanged?.Invoke();
+                break;
+            case "chain" when message.TryGetProperty("on", out var chained) && message.TryGetProperty("at", out var stamp) && stamp.TryGetInt64(out long at):
+                bool on = chained.ValueKind == JsonValueKind.True;
+                // A stamp far in the future would win for ever: not taken.
+                if (at > DateTimeOffset.UtcNow.AddDays(2).ToUnixTimeMilliseconds()) break;
+                Dispatch(() =>
+                {
+                    if (!main.ApplyGroupLink(on, at) && main.Settings.LinkBrightnessAt > at) main.Peers?.SendChain(deviceId);
+                });
                 break;
             case "holds" when message.TryGetProperty("names", out var heldNames) && heldNames.ValueKind == JsonValueKind.Array:
                 main.Peers?.OnHolds(deviceId, heldNames.EnumerateArray().Take(32).Select(n => n.GetString() ?? "").Where(n => n.Length > 0).ToArray());
@@ -248,6 +260,9 @@ public sealed class InputShareService : ObservableObject, IDisposable
     }
 
     private static void Dispatch(Action action) => System.Windows.Application.Current?.Dispatcher.BeginInvoke(action);
+
+    /// <summary>A computer came or went: a display may have changed hands.</summary>
+    public void ScreensMayHaveChanged() => Dispatch(Recompute);
 
     /// <summary>Looks at the screens again (a screen came or went, or one started or stopped showing another computer); tells the others when they changed.</summary>
     private void Recompute()
@@ -280,7 +295,8 @@ public sealed class InputShareService : ObservableObject, IDisposable
         if ((sx == 0 || mine.Any(s => s.Contains(x + sx, y))) && (sy == 0 || mine.Any(s => s.Contains(x, y + sy)))) return false;
         foreach (var client in Peers()?.ConnectedClients ?? [])
         {
-            if (client.Computer.DeviceId is not { } id) continue;
+            // A computer that stopped answering is a wall: its screens stay on the map, but the pointer cannot go there.
+            if (client.Computer.DeviceId is not { } id || !client.Alive) continue;
             ShareRect[]? theirs;
             lock (mapLock) peerScreens.TryGetValue(id, out theirs);
             if (theirs is null) continue;
@@ -314,9 +330,31 @@ public sealed class InputShareService : ObservableObject, IDisposable
         remote = true;
         SetCursorPos(anchorX, anchorY);
         CursorHider.Hide();
+        ExpectAnswer(client);
         Send(new JsonObject { ["op"] = "enter", ["x"] = landX, ["y"] = landY });
         log.Write(LogLevel.Info, $"Share input: the pointer went to {client.Computer.Name} (map).");
         return true;
+    }
+
+    private readonly HashSet<string> ackPeers = [];   // under mapLock
+    private int enterNumber;
+    private volatile int awaitedEnter;
+
+    /// <summary>No "entered" in time from a computer that sends it: the pointer is not there, so it comes back instead of vanishing.</summary>
+    private void ExpectAnswer(PeerClient client)
+    {
+        bool acks;
+        lock (mapLock) acks = client.Computer.DeviceId is { } id && ackPeers.Contains(id);
+        if (!acks) { awaitedEnter = 0; return; }
+        int number = awaitedEnter = ++enterNumber;
+        _ = Task.Delay(900).ContinueWith(_ =>
+        {
+            if (awaitedEnter != number || !remote || target != client) return;
+            awaitedEnter = 0;
+            log.Write(LogLevel.Info, $"Share input: {client.Computer.Name} did not answer; the pointer stays here.");
+            Send(new JsonObject { ["op"] = "leave" });   // in case it did arrive there and only the answer was lost
+            LeaveLocal(null);
+        });
     }
 
     private sealed record NamedScreen(string Name, ShareRect Rect);
@@ -514,7 +552,7 @@ public sealed class InputShareService : ObservableObject, IDisposable
 
     private bool Enter(ShareSide side, int x, int y, ShareBounds area)
     {
-        var client = Peers()?.ConnectedClient(null);
+        var client = Peers()?.ConnectedClients.FirstOrDefault(c => c.Alive);
         if (client is null) return false;   // nobody to pass it to: it stays here
         target = client;
         mySide = side;
@@ -527,6 +565,7 @@ public sealed class InputShareService : ObservableObject, IDisposable
         returnPoint = null;
         SetCursorPos(anchorX, anchorY);
         CursorHider.Hide();   // one pointer, and it is on the other computer now
+        ExpectAnswer(client);
         Send(new JsonObject { ["op"] = "enter", ["side"] = side.ToString(), ["f"] = entryFraction });
         log.Write(LogLevel.Info, $"Share input: the pointer went to {client.Computer.Name}.");
         return true;
@@ -657,21 +696,30 @@ public sealed class InputShareService : ObservableObject, IDisposable
                 return;
             }
             if (op == "reveal") { Reveal(); return; }
+            if (op == "entered")
+            {
+                if (target?.Computer.DeviceId == deviceId) awaitedEnter = 0;
+                return;
+            }
             if (op == "deny")
             {
+                log.Write(LogLevel.Info, $"Share input: the other computer did not take the pointer ({(message.TryGetProperty("why", out var why) ? why.GetString() : "no reason given")}).");
                 if (remote && target?.Computer.DeviceId == deviceId) LeaveLocal(null);
                 return;
             }
             if (!Enabled)
             {
-                if (op == "enter") Reply(deviceId, new JsonObject { ["op"] = "deny" });
+                if (op == "enter") Reply(deviceId, new JsonObject { ["op"] = "deny", ["why"] = "sharing is off there" });
                 return;
             }
             var area = Screens();
             switch (op)
             {
                 case "enter":
-                    if (remote) { Reply(deviceId, new JsonObject { ["op"] = "deny" }); return; }
+                    // It sends its pointer here, so it cannot be holding this one's: a "leave" got lost and this side is stale.
+                    if (remote && target?.Computer.DeviceId == deviceId) LeaveLocal(null);
+                    if (remote) { Reply(deviceId, new JsonObject { ["op"] = "deny", ["why"] = "its pointer is on a third computer" }); return; }
+                    Reply(deviceId, new JsonObject { ["op"] = "entered" });
                     Reveal();
                     ReleaseAll();
                     entrySide = Enum.TryParse<ShareSide>(message.TryGetProperty("side", out var s) ? s.GetString() : null, out var theirs)
@@ -896,6 +944,8 @@ public sealed class InputShareService : ObservableObject, IDisposable
         message["type"] = "input";
         var client = Peers()?.ConnectedClient(deviceId);
         if (client is not null) _ = client.SendAsync(message);
+        // No link from here to there: the answer goes back over the connection that computer opened to this one.
+        else if (deviceId is not null && main.Phone is { } phone) _ = phone.SendToComputerAsync(deviceId, message);
         else log.Write(LogLevel.Info, $"Share input: no link back to the other computer to send \"{(string?)message["op"]}\".");
     }
 
@@ -917,7 +967,7 @@ public sealed class InputShareService : ObservableObject, IDisposable
         }
         if (remote)
         {
-            if (target is not { Connected: true }) LeaveLocal(null);
+            if (target is not { Alive: true }) LeaveLocal(null);
             else Send(new JsonObject { ["op"] = "tick" });
         }
     }

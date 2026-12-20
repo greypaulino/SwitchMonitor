@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">SwitchMonitor</string>
+    <string name="mirror_control_description">Lets the computer that is showing this phone\'s screen tap, swipe, press Back, Home and Recents, and type into the text field you tapped. Only while the screen is being shown there. It reads only the text of that field, to insert what is typed, and keeps nothing. It also looks at the Settings page that opens when you tap "turn on USB tethering", only to switch that on.</string>
     <string name="widget_large_info_desc">Brightness, display and profiles</string>
     <string name="widget_small_info_desc">Brightness with − and +</string>
     <string name="widget_profiles_info_desc">Profiles</string>

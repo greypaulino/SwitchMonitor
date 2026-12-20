@@ -140,6 +140,8 @@ public static class MonitorEnumerator
         bool primary = (info.dwFlags & NativeMethods.MONITORINFOF_PRIMARY) != 0;
 
         var result = new List<MonitorDevice>();
+        // No monitor behind it: not a display to command (it would be listed as one that does not answer).
+        if (VirtualDisplays.IsSpacedesk(Diagnostics.BuiltInProbe.Adapter(gdiName))) return result;
         if (!NativeMethods.GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) || count is 0 or > 16)
             return result;
         int size = Marshal.SizeOf<NativeMethods.PHYSICAL_MONITOR>();

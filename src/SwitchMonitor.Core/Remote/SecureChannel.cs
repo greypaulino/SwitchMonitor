@@ -7,8 +7,9 @@ using System.Text.Json.Nodes;
 namespace SwitchMonitor.Core.Remote;
 
 /// <summary>
-/// The encrypted channel every connection uses after its first message. The server's challenge carries a fresh ECDH P-256 public key;
-/// the other side answers with its own ("key"); both derive the same two AES-256-GCM keys (one per direction) and from then on every
+/// The encrypted channel every connection uses. The server's challenge carries only a hash of its fresh ECDH P-256 public key; the
+/// other side answers with its own ("key"); then the server shows its key ("reveal"). Neither side can therefore pick a key after
+/// seeing the other's to make the two verification numbers of a device in the middle agree. Both derive the same two AES-256-GCM keys (one per direction) and from then on every
 /// message travels as a binary WebSocket frame: counter (8 bytes) + ciphertext + tag (16). A frame is only accepted with the next
 /// counter, so nothing can be replayed, reordered or changed. Nobody watching the network sees a token, a clipboard or a file.
 /// <see cref="SecureSession.Binding"/> (a hash of both keys) goes into every proof of identity (token, member signature, code), so a
@@ -75,7 +76,7 @@ public sealed class SecureSession
 
 public static class SecureChannel
 {
-    public const int Version = 3;
+    public const int Version = 4;
     private static readonly ConditionalWeakTable<WebSocket, SecureSession> sessions = new();
 
     /// <summary>The session of a connection, or null before its keys were exchanged.</summary>
@@ -100,39 +101,61 @@ public static class SecureChannel
 
     // ---- The key exchange ----
 
-    /// <summary>A new key for a connection (the server's goes in its challenge as <c>ecdh</c>).</summary>
+    /// <summary>A new key for a connection (the server's hash goes in its challenge as <c>commit</c>).</summary>
     public static ECDiffieHellman NewKey() => ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
 
     public static string PublicKeyOf(ECDiffieHellman key) => Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
 
+    public static string CommitmentOf(string publicKey) => Convert.ToBase64String(SHA256.HashData(Convert.FromBase64String(publicKey)));
+
     /// <summary>
-    /// The server got the client's "key": derives the session and attaches it to the connection. False when the key is not valid.
+    /// The server got the client's "key": shows its own (the last plain message) and attaches the session. False when the key is not
+    /// valid. The caller holds the connection's send lock.
     /// </summary>
-    public static bool ServerAccept(WebSocket socket, ECDiffieHellman mine, string serverNonce, string clientPublicKey)
+    public static async Task<bool> ServerAcceptAsync(WebSocket socket, ECDiffieHellman mine, string serverNonce, string clientPublicKey, CancellationToken cancel = default)
     {
         var session = Derive(mine, serverNonce, PublicKeyOf(mine), clientPublicKey, isServer: true);
         if (session is null) return false;
+        var reveal = new JsonObject { ["type"] = "reveal", ["ecdh"] = PublicKeyOf(mine) }.ToJsonString();
+        await socket.SendAsync(Encoding.UTF8.GetBytes(reveal), WebSocketMessageType.Text, true, cancel);
         Attach(socket, session);
         return true;
     }
 
     /// <summary>
-    /// The client read the server's challenge: sends its own key (the one plain message it ever sends) and derives the session.
-    /// Throws when the challenge has no key (an old version, or somebody removing it): never falls back to plain text.
+    /// The client read the server's challenge: sends its own key (the one plain message it ever sends), reads the server's, checks it
+    /// is the one committed to and derives the session. Throws otherwise (an old version, or somebody meddling): never plain text.
     /// </summary>
     public static async Task StartAsync(WebSocket socket, JsonObject challenge, CancellationToken cancel = default)
     {
-        string serverKey = (string?)challenge["ecdh"] ?? "";
+        string commit = (string?)challenge["commit"] ?? "";
         string serverNonce = (string?)challenge["nonce"] ?? "";
-        if (serverKey.Length == 0 || serverNonce.Length == 0)
+        if (commit.Length == 0 || serverNonce.Length == 0)
             throw new InvalidOperationException("The other computer does not encrypt: update SwitchMonitor on it.");
         using var mine = NewKey();
         string myKey = PublicKeyOf(mine);
-        var session = Derive(mine, serverNonce, serverKey, myKey, isServer: false)
-            ?? throw new InvalidOperationException("The other computer sent a key that cannot be used.");
         var hello = new JsonObject { ["type"] = "key", ["ecdh"] = myKey }.ToJsonString();
         await socket.SendAsync(Encoding.UTF8.GetBytes(hello), WebSocketMessageType.Text, true, cancel);
+        string? answer = await ReceiveAsync(socket, 4096, cancel);
+        var reveal = answer is null ? null : ParseObject(answer);
+        string serverKey = (string?)reveal?["ecdh"] ?? "";
+        if ((string?)reveal?["type"] != "reveal" || serverKey.Length == 0 || !Matches(commit, serverKey))
+            throw new InvalidOperationException("The other computer's key is not the one it announced.");
+        var session = Derive(mine, serverNonce, serverKey, myKey, isServer: false)
+            ?? throw new InvalidOperationException("The other computer sent a key that cannot be used.");
         Attach(socket, session);
+    }
+
+    private static JsonObject? ParseObject(string text)
+    {
+        try { return JsonNode.Parse(text) as JsonObject; }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    private static bool Matches(string commit, string publicKey)
+    {
+        try { return CommitmentOf(publicKey) == commit; }
+        catch (FormatException) { return false; }
     }
 
     private static SecureSession? Derive(ECDiffieHellman mine, string serverNonce, string serverPublicKey, string clientPublicKey, bool isServer)
@@ -146,7 +169,7 @@ public static class SecureChannel
             other.ImportSubjectPublicKeyInfo(Convert.FromBase64String(theirs), out _);
             if (other.KeySize != 256) return null;
             byte[] secret = mine.DeriveRawSecretAgreement(other.PublicKey);
-            byte[] transcript = SHA256.HashData([.. Encoding.ASCII.GetBytes("SwitchMonitor/channel/3"), .. serverKeyBytes, .. clientKeyBytes, .. Encoding.UTF8.GetBytes(serverNonce)]);
+            byte[] transcript = SHA256.HashData([.. Encoding.ASCII.GetBytes("SwitchMonitor/channel/4"), .. serverKeyBytes, .. clientKeyBytes, .. Encoding.UTF8.GetBytes(serverNonce)]);
             byte[] material = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 72, transcript, Encoding.ASCII.GetBytes("SwitchMonitor keys"));
             byte[] toServer = material[..32], toClient = material[32..64], toServerPrefix = material[64..68], toClientPrefix = material[68..72];
             string binding = Convert.ToBase64String(transcript);

@@ -54,7 +54,7 @@ public sealed partial class PeerService : ObservableObject, IDisposable
             phone.PairRequested += (who, shown, until) => ShowRequest(phone, who, shown);
             // A computer that opened after this one signs in here first: look for it at once, so this one connects back
             // (otherwise the connection this way waits for the next search, or for this program to be reopened).
-            phone.DevicesChanged += () => { if (MembersMissing()) _ = SearchAsync(); };
+            phone.DevicesChanged += () => { foreach (var client in live) client.RetryNow(); if (MembersMissing()) _ = SearchAsync(); };
             phone.ComputerForgot += device =>
             {
                 if (store.FindByDevice(device) is { } gone) store.Remove(gone.Id);
@@ -64,6 +64,108 @@ public sealed partial class PeerService : ObservableObject, IDisposable
         // Computers nearby, looked up a moment after start so the list is ready when Settings opens.
         dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => _ = SearchAsync());
         StartEcosystem();
+        presenceClock = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => CheckPresence(), dispatcher);
+    }
+
+    // ---- The chain, one for the whole group ----
+
+    /// <summary>Tells every computer of the group (or one) whether brightness is linked, over whichever connection there is.</summary>
+    public void SendChain(string? only = null)
+    {
+        if (main.Settings.LinkBrightnessAt == 0) return;   // never switched: nothing to impose
+        var message = new JsonObject { ["type"] = "share", ["op"] = "chain", ["on"] = main.Settings.LinkBrightness, ["at"] = main.Settings.LinkBrightnessAt };
+        foreach (var client in live)
+        {
+            string? id = client.Computer.DeviceId;
+            if (only is not null && id != only) continue;
+            if (client.Connected) _ = client.SendAsync((JsonObject)message.DeepClone());
+        }
+        // Also over the connections they opened to this computer (a link may work one way only); twice is harmless, the stamp decides.
+        if (main.Phone is { } phone)
+            _ = only is null ? phone.SendToComputersAsync(message) : phone.SendToComputerAsync(only, message);
+    }
+
+    // ---- Who is here (the reconnection policy: see PresenceTracker) ----
+
+    private readonly PresenceTracker presence = new();
+    private bool checkingPresence;
+    /// <summary>Computers gone for good whose rows are still folding away in the panel.</summary>
+    private readonly HashSet<string> leaving = [];
+    private static readonly TimeSpan LeaveAnimation = ViewModels.SunPanelViewModel.DepartureLength + TimeSpan.FromMilliseconds(150);
+    private DispatcherTimer? presenceClock;
+
+    private static string PeerKey(PairedComputer computer) => computer.DeviceId ?? computer.Id;
+
+    private void CheckPresence()
+    {
+        if (checkingPresence) return;
+        var here = live.Where(c => c is { Connected: true, State: not null }).Select(c => (PeerKey(c.Computer), c.Computer.Name)).ToArray();
+        if (main.IsBusy) return;   // this computer is still looking at its own displays: the count would be wrong
+        Apply(presence.Update(here, DateTimeOffset.UtcNow));
+    }
+
+    /// <summary>This computer is closing or going to sleep: the group and the phones hear it and let it go at once.</summary>
+    public async Task SayByeAsync()
+    {
+        var message = new JsonObject { ["type"] = "bye" };
+        var sends = live.Where(c => c.Connected).Select(c => (Task)c.SendAsync((JsonObject)message.DeepClone())).ToList();
+        if (main.Phone is { } phone) sends.Add(phone.ByeAsync());
+        await Task.WhenAll(sends).ConfigureAwait(false);
+    }
+
+    /// <summary>A computer said goodbye (over either connection).</summary>
+    public void OnBye(string deviceId) => dispatcher.BeginInvoke(() =>
+    {
+        foreach (var client in live.Where(c => PeerKey(c.Computer) == deviceId)) client.Farewell();
+        holds.Remove(deviceId);
+        Services.Trace.Write($"goodbye from {deviceId}");
+        if (presence.Leave(deviceId) is { } gone) Apply([gone]);
+    });
+
+    private void Apply(IReadOnlyList<(PresenceChange Change, string Id, string Name)> changes)
+    {
+        if (changes.Count == 0) return;
+        foreach (var (change, id, _) in changes)
+            if (change == PresenceChange.Lost && remote.Keys.Any(k => k.StartsWith(id + "|", StringComparison.Ordinal))) leaving.Add(id);
+            else leaving.Remove(id);
+        checkingPresence = true;
+        try { SyncDisplays(); } finally { checkingPresence = false; }
+        foreach (var (change, id, name) in changes)
+        {
+            if (leaving.Contains(id)) _ = FinishLeavingAsync(id);
+            int displays = remote.Keys.Count(k => k.StartsWith(id + "|", StringComparison.Ordinal));
+            string text = change == PresenceChange.Lost ? $"{name} {Loc.T("disconnected")}"
+                : displays == 0 ? $"{name} {Loc.T("connected")}"
+                : $"{name} {Loc.T("connected")} · {displays} {Loc.T(displays == 1 ? "display" : "displays")}";
+            main.Announce(name, text, change == PresenceChange.Arrived);
+        }
+    }
+
+    /// <summary>A link to a computer (paired or a member) was made: the shared mouse's way back, and what it says about itself.</summary>
+    private async Task FinishLeavingAsync(string id)
+    {
+        await Task.Delay(LeaveAnimation);
+        if (leaving.Remove(id)) SyncDisplays();
+    }
+
+    private void Watch(PeerClient client, string name)
+    {
+        client.Farewelled += () => { if (client.Computer.DeviceId is { } leaver) OnBye(leaver); };
+        client.Changed += () => dispatcher.BeginInvoke(() =>
+        {
+            // Not answering any more: what it said it was showing no longer counts, so this computer's copy unlocks at once.
+            if (!client.Connected && client.Computer.DeviceId is { } gone) holds.Remove(gone);
+            if (!client.Connected && !client.WentSilent) presence.Closed(PeerKey(client.Computer), DateTimeOffset.UtcNow);
+            Refresh();
+            FollowOwnerLevels(client);
+            main.Share?.ScreensMayHaveChanged();
+        });
+        client.CommandFailed += text => dispatcher.BeginInvoke(() => main.Report($"{name}: {text}", false));
+        client.ShareReceived += message =>
+        {
+            if (client.Computer.DeviceId is { } id) main.Share?.OnShare(System.Text.Json.JsonSerializer.SerializeToElement(message), id);
+        };
+        client.InputReceived += message => main.Share?.OnInput(System.Text.Json.JsonSerializer.SerializeToElement(message), client.Computer.DeviceId);
     }
 
     /// <summary>A computer found on the network that is not paired yet.</summary>
@@ -229,8 +331,7 @@ public sealed partial class PeerService : ObservableObject, IDisposable
         {
             if (clients.ContainsKey(computer.Id) || store.TokenOf(computer.Id) is not { } token) continue;
             var client = new PeerClient(computer, token, log);
-            client.Changed += () => dispatcher.BeginInvoke(Refresh);
-            client.CommandFailed += text => dispatcher.BeginInvoke(() => main.Report($"{computer.Name}: {text}", false));
+            Watch(client, computer.Name);
             clients[computer.Id] = client;
             client.Start();
         }
@@ -259,7 +360,8 @@ public sealed partial class PeerService : ObservableObject, IDisposable
         var nowConnected = ConnectedClients.Select(c => c.Computer.DeviceId ?? c.Computer.Id).ToHashSet();
         bool someoneNew = nowConnected.Any(id => !wasConnected.Contains(id));
         wasConnected = nowConnected;
-        if (someoneNew) ComputerConnected?.Invoke();
+        if (someoneNew) { ComputerConnected?.Invoke(); SendChain(); }
+        CheckPresence();
     }
 
     private HashSet<string> wasConnected = [];
@@ -300,6 +402,20 @@ public sealed partial class PeerService : ObservableObject, IDisposable
     private string lastNote = "";
     private void Note(string text) { if (text != lastNote) { lastNote = text; Services.Trace.Write(text); } }
 
+    /// <summary>The other computer's displays listed here show the level it says they have (changed there, or by the chain).</summary>
+    private void FollowOwnerLevels(PeerClient client)
+    {
+        if (client is not { Connected: true, State: { } state } || state["displays"] is not JsonArray list) return;
+        string prefix = "peer:" + PeerKey(client.Computer) + "|";
+        foreach (var display in list.OfType<JsonObject>())
+        {
+            if ((bool?)display["remote"] == true || display["brightness"] is not { } level) continue;
+            if (remote.TryGetValue(PeerKey(client.Computer) + "|" + (string?)display["id"], out var monitor) ||
+                (monitor = remote.Values.FirstOrDefault(m => m.Device.Key == prefix + (string?)display["id"])) is not null)
+                monitor.FollowOwnerBrightness((int)level.GetValue<double>());
+        }
+    }
+
     private void SyncDisplays()
     {
         var wanted = new Dictionary<string, (PairedComputer Computer, PeerClient Client, RemoteDeviceInfo Info)>();
@@ -313,8 +429,13 @@ public sealed partial class PeerService : ObservableObject, IDisposable
                                               && !string.IsNullOrEmpty(m.Name)).ToList();
         var used = new HashSet<MonitorViewModel>();
         var held = new HashSet<MonitorViewModel>();
+        var away = new HashSet<MonitorViewModel>();
         foreach (var client in clients.Values.Concat(memberClients.Values))
         {
+            // A short drop: its displays stay where they are, locked, until it answers again or the grace time passes.
+            if (!(client.Connected && client.State is not null) && (presence.IsPresent(PeerKey(client.Computer)) || leaving.Contains(PeerKey(client.Computer))))
+                foreach (var (key, monitor) in remote)
+                    if (key.StartsWith(PeerKey(client.Computer) + "|", StringComparison.Ordinal)) away.Add(monitor);
             if (client is not { Connected: true, State: { } state } || state["devices"] is not JsonArray list) continue;
             Note($"offers from {client.Computer.Name}: {list.Count} display(s); mine: {string.Join(", ", locals.Select(m => m.Name + (m.Device.AnswersOnOtherInputs ? " (detects)" : " (cannot detect)")))}");
             foreach (var item in list.OfType<JsonObject>())
@@ -340,8 +461,9 @@ public sealed partial class PeerService : ObservableObject, IDisposable
                 held.Add(m);
             }
         foreach (var m in main.Monitors.Where(m => !m.IsRemote)) m.SetHeldElsewhere(held.Contains(m));
+        foreach (var monitor in remote.Values) { monitor.IsAway = away.Contains(monitor); monitor.SetHeldElsewhere(away.Contains(monitor)); }
         foreach (var (key, monitor) in remote.ToArray())
-            if (!wanted.ContainsKey(key))
+            if (!wanted.ContainsKey(key) && !away.Contains(monitor))
             {
                 remote.Remove(key);
                 main.RemoveRemote(monitor);
@@ -349,9 +471,11 @@ public sealed partial class PeerService : ObservableObject, IDisposable
         foreach (var (key, entry) in wanted)
         {
             if (remote.ContainsKey(key)) continue;
-            var client = entry.Client;
-            var device = RemoteMonitors.Create(entry.Info, entry.Computer.DeviceId ?? entry.Computer.Id, entry.Computer.Name,
-                request => client.CallAsync(request, TimeSpan.FromSeconds(6)).GetAwaiter().GetResult(), log);
+            string owner = PeerKey(entry.Computer), ownerName = entry.Computer.Name;
+            // Looked up at each call: after a reconnection the link may be a new one.
+            var device = RemoteMonitors.Create(entry.Info, owner, ownerName,
+                request => (live.FirstOrDefault(c => c.Connected && PeerKey(c.Computer) == owner) ?? throw new InvalidOperationException($"Not connected to {ownerName}."))
+                    .CallAsync(request, TimeSpan.FromSeconds(6)).GetAwaiter().GetResult(), log);
             remote[key] = main.AddRemote(device);
         }
     }
@@ -375,6 +499,7 @@ public sealed partial class PeerService : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        presenceClock?.Stop();
         foreach (var monitor in remote.Values.ToArray()) main.RemoveRemote(monitor);
         remote.Clear();
         foreach (var client in clients.Values) client.Dispose();

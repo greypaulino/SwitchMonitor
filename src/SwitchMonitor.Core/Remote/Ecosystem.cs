@@ -57,6 +57,28 @@ public sealed record Revocation(string DeviceId, string IssuerId, DateTimeOffset
     }
 }
 
+/// <summary>The group's name, signed by the computer that set it; the newest one counts.</summary>
+public sealed record GroupNaming(string Name, string IssuerId, DateTimeOffset At, string Signature)
+{
+    public const int MaxLength = 40;
+
+    public string Payload(string ecosystemId) => $"name|{ecosystemId}|{IssuerId}|{At.ToUnixTimeMilliseconds()}|{Name}";
+
+    public JsonObject ToJson() => new() { ["name"] = Name, ["issuer"] = IssuerId, ["at"] = At.ToUnixTimeMilliseconds(), ["sig"] = Signature };
+
+    public static GroupNaming? FromJson(JsonNode? node)
+    {
+        if (node is not JsonObject o) return null;
+        try
+        {
+            string? name = (string?)o["name"], issuer = (string?)o["issuer"], sig = (string?)o["sig"];
+            if (name is not { Length: > 0 and <= MaxLength } || issuer is null || sig is null) return null;
+            return new GroupNaming(name, issuer, DateTimeOffset.FromUnixTimeMilliseconds(o["at"]!.GetValue<long>()), sig);
+        }
+        catch (Exception error) when (error is InvalidOperationException or FormatException or ArgumentOutOfRangeException or NullReferenceException) { return null; }
+    }
+}
+
 /// <summary>
 /// "My devices": the group of computers and phones that belong to one person, so they recognise each other without being paired
 /// two by two. Every device has its own key pair (made at the first run; the private half is sealed for this Windows user). The
@@ -84,6 +106,7 @@ public sealed class Ecosystem
     private readonly Dictionary<string, MemberCert> certs = [];        // every certificate ever accepted (they vouch for others)
     private readonly Dictionary<string, Revocation> revoked = [];
     private string? id;
+    private GroupNaming? naming;
     private int failures;
     private DateTimeOffset lockedUntil = DateTimeOffset.MinValue;
     private long lastStep = -1;
@@ -120,6 +143,39 @@ public sealed class Ecosystem
     public bool IsMember(string deviceId) { lock (gate) return certs.TryGetValue(deviceId, out var c) && Active(c); }
 
     public MemberCert? Find(string deviceId) { lock (gate) return certs.TryGetValue(deviceId, out var c) && Active(c) ? c : null; }
+
+    /// <summary>What the person called the group ("" until a computer names it).</summary>
+    public string GroupName { get { lock (gate) return naming?.Name ?? ""; } }
+
+    /// <summary>Names the group (founding it when there is none). False for a phone or an empty name.</summary>
+    public bool SetGroupName(string name, DateTimeOffset now)
+    {
+        string text = name.Replace('|', ' ').Trim();
+        if (text.Length > GroupNaming.MaxLength) text = text[..GroupNaming.MaxLength].Trim();
+        if (Kind != "computer" || text.Length == 0) return false;
+        Found();
+        lock (gate)
+        {
+            var at = naming is { } old && old.At >= now ? old.At.AddMilliseconds(1) : now;
+            var unsigned = new GroupNaming(text, DeviceId, at, "");
+            naming = unsigned with { Signature = SignText(unsigned.Payload(id!)) };
+            Save();
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Takes a name another device sent: from a computer of the group, signed by it, and newer than the one known.</summary>
+    private bool MergeNameLocked(JsonNode? node)
+    {
+        if (id is null || GroupNaming.FromJson(node) is not { } offered) return false;
+        if (naming is { } known && known.At >= offered.At) return false;
+        if (offered.At > DateTimeOffset.UtcNow.AddDays(2)) return false;   // far in the future would win for ever
+        if (!certs.TryGetValue(offered.IssuerId, out var issuer) || !issuer.IsComputer || !Active(issuer)) return false;
+        if (!VerifyText(issuer.PublicKey, offered.Payload(id), offered.Signature)) return false;
+        naming = offered;
+        return true;
+    }
 
     // ---- Becoming a member ----
 
@@ -170,7 +226,10 @@ public sealed class Ecosystem
             id = newId;
             certs.Clear();
             revoked.Clear();
+            var oldName = naming;
+            naming = null;
             MergeLocked(payload["members"] as JsonArray, payload["revoked"] as JsonArray);
+            MergeNameLocked(payload["name"]);
             if (certs.TryGetValue(DeviceId, out var mine) && Active(mine) && mine.PublicKey == PublicKey)
             {
                 Save();
@@ -178,6 +237,7 @@ public sealed class Ecosystem
             else
             {
                 id = oldId;
+                naming = oldName;
                 certs.Clear(); revoked.Clear();
                 foreach (var p in backup.Item1) certs[p.Key] = p.Value;
                 foreach (var p in backup.Item2) revoked[p.Key] = p.Value;
@@ -211,6 +271,7 @@ public sealed class Ecosystem
         {
             if (id is null) return;
             id = null;
+            naming = null;
             certs.Clear();
             revoked.Clear();
             Save();
@@ -227,23 +288,26 @@ public sealed class Ecosystem
             return new JsonObject
             {
                 ["id"] = id,
+                ["name"] = naming?.ToJson(),
                 ["members"] = new JsonArray(certs.Values.Select(c => (JsonNode)c.ToJson()).ToArray()),
                 ["revoked"] = new JsonArray(revoked.Values.Select(r => (JsonNode)r.ToJson()).ToArray())
             };
     }
 
     /// <summary>Takes in the members and revocations another member sent (each one checked). True when something new was learned.</summary>
-    public bool Merge(JsonNode? members, JsonNode? revocations)
+    public bool Merge(JsonNode? members, JsonNode? revocations, JsonNode? named = null)
     {
         bool changed;
         lock (gate)
         {
             if (id is null) return false;
             changed = MergeLocked(members as JsonArray, revocations as JsonArray);
+            changed |= MergeNameLocked(named);
             // Taken out of the group by another computer: this device leaves it too (its list, its code, its connections).
             if (id is not null && certs.TryGetValue(DeviceId, out var mine) && !Active(mine))
             {
                 id = null;
+                naming = null;
                 certs.Clear();
                 revoked.Clear();
                 changed = true;
@@ -467,6 +531,7 @@ public sealed class Ecosystem
             {
                 id = saved;
                 MergeLocked(root["members"] as JsonArray, root["revoked"] as JsonArray);
+                MergeNameLocked(root["name"]);
                 if (!certs.TryGetValue(DeviceId, out var mine) || mine.PublicKey != PublicKey) { id = null; certs.Clear(); revoked.Clear(); }
             }
             return true;
@@ -483,6 +548,7 @@ public sealed class Ecosystem
             ["deviceKey"] = Dpapi.Protect(key.ExportPkcs8PrivateKey()),
             ["totp"] = Dpapi.Protect(totpSecret),
             ["id"] = id,
+            ["name"] = naming?.ToJson(),
             ["members"] = new JsonArray(certs.Values.Select(c => (JsonNode)c.ToJson()).ToArray()),
             ["revoked"] = new JsonArray(revoked.Values.Select(r => (JsonNode)r.ToJson()).ToArray())
         };
