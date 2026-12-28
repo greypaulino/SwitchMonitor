@@ -13,8 +13,11 @@ android {
         applicationId = "com.greypaulino.switchmonitor"
         minSdk = 23          // Android 6.0
         targetSdk = 37
-        versionCode = 4
-        versionName = "2.1.0"
+        versionCode = 5
+        versionName = "2.2.0"
+
+        // The person detector is native code: only the two processors real phones and tablets use.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -25,7 +28,7 @@ android {
                 enable = true
                 // Every package that uses the Kotlin library is optimized with it: optimizing (renaming) kotlin.** while
                 // OkHttp stayed as it was made the release build crash at start (IllegalAccessError in okhttp3.internal.Util).
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**", "okhttp3.**", "okio.**", "com.greypaulino.**")
+                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**", "okhttp3.**", "okio.**", "com.greypaulino.**", "com.google.**")
             }
         }
     }
@@ -33,6 +36,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
+    packaging { jniLibs { useLegacyPackaging = true } }   // compressed in the APK: it is sent around to update
     buildFeatures {
         compose = true
     }
@@ -49,6 +53,9 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.okhttp)
+    // Apache 2.0; the person detector of Presence. The model ships in the app, so nothing that downloads models from Play is needed
+    // (it brought WorkManager, which the release build broke at start).
+    implementation("com.google.mediapipe:tasks-vision:1.5.0") { exclude(group = "com.google.android.play") }
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

@@ -18,6 +18,9 @@ public sealed record EnrollRequest(string DeviceId, string Name, string Kind, st
 /// <summary>What the phone server shows and does; the app implements it on top of the brightness panel.</summary>
 public interface IRemoteHost
 {
+    /// <summary>A paired phone or tablet shows a monitor of this computer.</summary>
+    void MonitorEvent(string phoneId, string phoneName, JsonElement message) { }
+
     /// <summary>The name the phone shows for this computer.</summary>
     string ComputerName { get; }
 
@@ -43,6 +46,9 @@ public interface IRemoteHost
 
     /// <summary>That phone or tablet is no longer connected.</summary>
     void ScreenGone(string phoneId) { }
+
+    /// <summary>A phone starts or ends a recording of this computer's mouse ("record": on, id). The answer is "recorded".</summary>
+    void RecordEvent(string phoneId, JsonElement message) { }
 
     /// <summary>Mouse and keyboard events of a paired COMPUTER that shares its input with this one (<paramref name="deviceId"/> is that computer).</summary>
     void InputEvent(JsonElement message, string? deviceId) { }
@@ -570,6 +576,27 @@ public sealed class RemoteServer : IDisposable
                         store.RemoveByDevice(gone);
                         ComputerForgot?.Invoke(gone);
                     }
+                    continue;
+                }
+                if (type == "macros")
+                {
+                    // Mouse recordings live on the phones and tablets of the group: what one says is passed to the others, and nothing is kept.
+                    if (!client.Phone.IsComputer && client.Phone.Id.StartsWith(MemberPrefix, StringComparison.Ordinal))
+                    {
+                        string passed = message.GetRawText();
+                        foreach (var other in clients.Values.Where(c => !c.Phone.IsComputer && c.Phone.Id != client.Phone.Id && c.Phone.Id.StartsWith(MemberPrefix, StringComparison.Ordinal)))
+                            await SendAsync(other.Socket, other.Sending, passed);
+                    }
+                    continue;
+                }
+                if (type == "monitor")
+                {
+                    if (!client.Phone.IsComputer) host.MonitorEvent(client.Phone.Id, client.Phone.Name, message);
+                    continue;
+                }
+                if (type == "record")
+                {
+                    if (!client.Phone.IsComputer) host.RecordEvent(client.Phone.Id, message);
                     continue;
                 }
                 if (type == "input" && message.TryGetProperty("op", out _))

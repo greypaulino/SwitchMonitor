@@ -60,8 +60,28 @@ class MainActivity : ComponentActivity() {
         } else capture()
     }
 
+    private var askingPin = false
+    private val pin = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        askingPin = false
+        if (result.resultCode == RESULT_OK) Updates.installTest(this) else Updates.dropTest()
+    }
+
+    /** A computer sent a test version: it is installed only after this phone's own PIN (or pattern, or fingerprint). */
+    @Suppress("DEPRECATION")
+    fun askTestUpdate() {
+        val from = Updates.test?.second ?: return
+        if (askingPin) return
+        val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+        val confirm = keyguard.createConfirmDeviceCredentialIntent("Install a test version", "$from sent a new version of SwitchMonitor.")
+        // A phone with no lock has no PIN to ask; Android's installer still asks before installing.
+        if (confirm == null) { Updates.installTest(this); return }
+        askingPin = true
+        pin.launch(confirm)
+    }
+
     override fun onResume() {
         super.onResume()
+        askTestUpdate()
         // A computer asked for this screen while the app was not on top.
         answerScreenRequest()
     }
@@ -95,13 +115,16 @@ class MainActivity : ComponentActivity() {
                 val ui by Remote.ui.collectAsState()
                 val state = ui.state
                 UpdateDialog()
+                val viewed by com.greypaulino.switchmonitor.data.ExternalMonitor.state.collectAsState()
                 when {
+                    // Another device sent its screen here.
+                    viewed.viewing && viewed.device -> com.greypaulino.switchmonitor.ui.MonitorView()
                     // Nothing chosen yet: the two ways to connect.
                     ui.mode == "none" -> StartScreen(ui)
                     // The group, not joined yet: only the code is asked for, whatever the connection does meanwhile.
                     ui.joiningGroup -> JoinGroupScreen(ui)
                     // In the group no computer is chosen: nothing answering = the discovery screen; the first that answers brings the controls.
-                    ui.groupMode -> if (state != null && (ui.available.isNotEmpty() || state.displays.any { it.away })) ControlScreen(ui, state) else GroupOfflineScreen(ui)
+                    ui.groupMode -> if (state != null && (ui.available.isNotEmpty() || ui.devices.isNotEmpty() || state.displays.any { it.away })) ControlScreen(ui, state) else GroupOfflineScreen(ui)
                     // One computer, paired by code: the code, then the controls.
                     ui.phase == Phase.Connected && state != null -> ControlScreen(ui, state)
                     // A computer already paired: the control screen right away (last state kept, or placeholders), live once it answers.
@@ -156,6 +179,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (current === this) current = null
+        // Nobody looks at it: the computer stops sending its monitor.
+        if (!isChangingConfigurations) com.greypaulino.switchmonitor.data.ExternalMonitor.stop()
         (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).removePrimaryClipChangedListener(clipListener)
         Remote.stop()
     }

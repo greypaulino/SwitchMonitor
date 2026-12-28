@@ -1,5 +1,7 @@
 package com.greypaulino.switchmonitor.ui
 
+import com.greypaulino.switchmonitor.ui.theme.Corner
+import com.greypaulino.switchmonitor.ui.theme.TextSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloat
@@ -94,35 +96,35 @@ fun StartScreen(ui: RemoteUi) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             DeviceArt(Modifier.padding(top = 28.dp).fillMaxWidth().height(172.dp))
-            Text("SwitchMonitor", Modifier.padding(top = 28.dp), fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp, color = Text)
-            Text("How do you want to connect?", Modifier.padding(top = 6.dp, bottom = 36.dp), fontSize = 16.sp, color = Muted)
+            Text("SwitchMonitor", Modifier.padding(top = 28.dp), fontSize = TextSize.Display, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp, color = Text)
+            Text("How do you want to connect?", Modifier.padding(top = 6.dp, bottom = 36.dp), fontSize = TextSize.Title, color = Muted)
             // The group is the way the app is meant to be used: it is the one that stands out.
             val joined = ui.inGroup
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Text).clickable { Remote.chooseMode("group") }.padding(20.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(Corner.Large)).background(Text).clickable { Remote.chooseMode("group") }.padding(20.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Glyphs.Link, null, Modifier.size(24.dp), tint = Ink)
                     Text(
                         if (joined) "Open ${ui.groupName.ifBlank { "my group" }}" else "Join a group",
-                        Modifier.weight(1f).padding(start = 14.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ink,
+                        Modifier.weight(1f).padding(start = 14.dp), fontSize = TextSize.Large, fontWeight = FontWeight.Bold, color = Ink,
                     )
                     Icon(Glyphs.ChevronRight, null, Modifier.size(20.dp), tint = Ink)
                 }
                 Text(
                     if (joined) "This phone is already in it." else "All your computers at once. You type one code, once.",
-                    Modifier.padding(top = 8.dp, start = 38.dp), fontSize = 14.sp, lineHeight = 20.sp, color = Color(0xFF454545),
+                    Modifier.padding(top = 8.dp, start = 38.dp), fontSize = TextSize.Body, lineHeight = 20.sp, color = Color(0xFF454545),
                 )
             }
             Row(
-                Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).border(1.dp, Line, RoundedCornerShape(24.dp))
+                Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(Corner.Large)).border(1.dp, Line, RoundedCornerShape(Corner.Large))
                     .clickable { Remote.chooseMode("computer") }.padding(20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Glyphs.Monitor, null, Modifier.size(24.dp), tint = Soft)
                 Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Text("Connect to one computer", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Text)
-                    Text("Without a group, with its own code.", Modifier.padding(top = 4.dp), fontSize = 13.sp, color = Muted)
+                    Text("Connect to one computer", fontSize = TextSize.Title, fontWeight = FontWeight.SemiBold, color = Text)
+                    Text("Without a group, with its own code.", Modifier.padding(top = 4.dp), fontSize = TextSize.Body, color = Muted)
                 }
                 Icon(Glyphs.ChevronRight, null, Modifier.size(18.dp), tint = Muted)
             }
@@ -187,15 +189,15 @@ private fun Radar(searching: Boolean, icon: androidx.compose.ui.graphics.vector.
 @Composable
 private fun ScreenTitle(title: String, text: String) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(title, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp, color = Text, textAlign = TextAlign.Center)
-        Text(text, Modifier.padding(top = 8.dp, start = 8.dp, end = 8.dp), fontSize = 15.sp, lineHeight = 21.sp, color = Muted, textAlign = TextAlign.Center)
+        Text(title, fontSize = TextSize.Display, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp, color = Text, textAlign = TextAlign.Center)
+        Text(text, Modifier.padding(top = 8.dp, start = 8.dp, end = 8.dp), fontSize = TextSize.Body, lineHeight = 21.sp, color = Muted, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
 private fun BackButton() {
     Box(Modifier.fillMaxWidth()) {
-        Text("‹ Back", Modifier.clip(RoundedCornerShape(12.dp)).clickable { Remote.forget() }.padding(horizontal = 8.dp, vertical = 12.dp), fontSize = 15.sp, color = Soft)
+        Text("‹ Back", Modifier.clip(RoundedCornerShape(Corner.Small)).clickable { Remote.forget() }.padding(horizontal = 8.dp, vertical = 12.dp), fontSize = TextSize.Body, color = Soft)
     }
 }
 
@@ -203,16 +205,16 @@ private fun BackButton() {
 @Composable
 private fun PickRow(name: String, computers: List<String>, chosen: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(if (chosen) Raised else Card)
-            .border(1.dp, if (chosen) Text else Line, RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(18.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Corner.Large)).background(if (chosen) Raised else Card)
+            .border(1.dp, if (chosen) Text else Line, RoundedCornerShape(Corner.Large)).clickable(onClick = onClick).padding(18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Text)
+            Text(name, fontSize = TextSize.Title, fontWeight = FontWeight.SemiBold, color = Text)
             Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 for (pc in computers) Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Glyphs.Monitor, null, Modifier.size(14.dp), tint = Muted)
-                    Text(pc, Modifier.padding(start = 6.dp), fontSize = 13.sp, color = Muted)
+                    Text(pc, Modifier.padding(start = 6.dp), fontSize = TextSize.Body, color = Muted)
                 }
             }
         }
@@ -233,7 +235,7 @@ private fun UpdateButton() {
         Icon(Glyphs.Refresh, null, Modifier.size(14.dp), tint = if (available) Green else Muted)
         Text(
             if (available) "Update to ${update.latest}" else "Check for updates · ${update.current}",
-            Modifier.padding(start = 8.dp), fontSize = 13.sp, color = if (available) Green else Soft,
+            Modifier.padding(start = 8.dp), fontSize = TextSize.Body, color = if (available) Green else Soft,
         )
     }
 }
@@ -247,14 +249,14 @@ private fun ActionButton(
     val color = if (filled) Ink else tint
     Row(
         Modifier.fillMaxWidth().height(54.dp).graphicsLayer { alpha = if (enabled) 1f else 0.5f }
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(Corner.Medium))
             .background(if (filled) com.greypaulino.switchmonitor.ui.theme.Text else Color.Transparent)
-            .border(1.dp, if (filled) Color.Transparent else Line, RoundedCornerShape(18.dp))
+            .border(1.dp, if (filled) Color.Transparent else Line, RoundedCornerShape(Corner.Medium))
             .clickable(enabled = enabled, onClick = onClick),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp), tint = color)
-        Text(text, Modifier.padding(start = 10.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = color)
+        Text(text, Modifier.padding(start = 10.dp), fontSize = TextSize.Title, fontWeight = FontWeight.SemiBold, color = color)
     }
 }
 
@@ -312,7 +314,7 @@ fun JoinGroupScreen(ui: RemoteUi) {
                     onClick = { if (code.length == 6) Remote.enroll(code) }, enabled = code.length == 6 && ready && !ui.enrolling,
                     colors = ButtonDefaults.buttonColors(containerColor = Text, contentColor = Ink),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) { Text("Add this phone", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+                ) { Text("Add this phone", fontSize = TextSize.Title, fontWeight = FontWeight.SemiBold) }
                 if (ui.enrolling) Waiting("Allow this phone on the computer…")
             }
         }
@@ -324,16 +326,16 @@ fun JoinGroupScreen(ui: RemoteUi) {
 private fun Waiting(text: String) {
     Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(16.dp), color = Muted, strokeWidth = 2.dp)
-        Text(text, Modifier.padding(start = 10.dp), fontSize = 13.sp, color = Muted)
+        Text(text, Modifier.padding(start = 10.dp), fontSize = TextSize.Body, color = Muted)
     }
 }
 
 /** The computer shows this same number when it asks to allow this phone: if it differs, somebody is in between. */
 @Composable
 private fun Verification(number: String) {
-    Text("Verification number", Modifier.padding(top = 16.dp), fontSize = 12.sp, color = Muted)
-    Text(number, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Text)
-    Text("The computer shows the same number. If it differs, do not allow it.", fontSize = 12.sp, color = Muted)
+    Text("Verification number", Modifier.padding(top = 16.dp), fontSize = TextSize.Small, color = Muted)
+    Text(number, fontSize = TextSize.Display, fontWeight = FontWeight.SemiBold, color = Text)
+    Text("The computer shows the same number. If it differs, do not allow it.", fontSize = TextSize.Small, color = Muted)
 }
 
 // ---- One computer, paired by code ----
@@ -393,14 +395,20 @@ fun GroupOfflineScreen(ui: RemoteUi) {
             }
             if (ui.group.isNotEmpty()) {
                 Panel(padding = Pad) {
-                    Text("Computers in your group", Modifier.padding(start = 4.dp, bottom = 10.dp), fontSize = 13.sp, color = Muted)
+                    Text("Computers in your group", Modifier.padding(start = 4.dp, bottom = 10.dp), fontSize = TextSize.Body, color = Muted)
                     for (pc in ui.group) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Muted))
-                            Text(pc.name, Modifier.weight(1f).padding(start = 12.dp), fontSize = 16.sp, color = Text)
-                            Text("Not connected", fontSize = 13.sp, color = Muted)
+                            Text(pc.name, Modifier.weight(1f).padding(start = 12.dp), fontSize = TextSize.Title, color = Text)
+                            Text("Not connected", fontSize = TextSize.Body, color = Muted)
                         }
                     }
+                }
+            }
+            Panel(padding = Pad) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Others control this device", Modifier.weight(1f), fontSize = TextSize.Body, color = Text)
+                    androidx.compose.material3.Switch(checked = ui.others, onCheckedChange = { Remote.setOthers(it) })
                 }
             }
             Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -434,7 +442,7 @@ private fun FindPanel(ui: RemoteUi) {
     // Paired computers (no code needed), with the address the search found now when it differs.
     if (ui.paired.isNotEmpty()) {
         Panel(padding = Pad) {
-            Text("Your computers", Modifier.padding(start = 4.dp, bottom = 10.dp), fontSize = 13.sp, color = Muted)
+            Text("Your computers", Modifier.padding(start = 4.dp, bottom = 10.dp), fontSize = TextSize.Body, color = Muted)
             for (pc in ui.paired) {
                 val here = ui.found.firstOrNull { it.name.equals(pc.name, ignoreCase = true) }
                 ComputerRow(pc.name, here?.host ?: pc.host, if (here != null) "Paired · on this Wi-Fi" else "Paired", here != null) {
@@ -447,9 +455,9 @@ private fun FindPanel(ui: RemoteUi) {
     Panel(padding = Pad) {
         Row(Modifier.padding(start = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Glyphs.Wifi, null, Modifier.size(16.dp), tint = Muted)
-            Text("Found on this Wi-Fi", Modifier.weight(1f).padding(start = 8.dp), fontSize = 13.sp, color = Muted)
+            Text("Found on this Wi-Fi", Modifier.weight(1f).padding(start = 8.dp), fontSize = TextSize.Body, color = Muted)
             if (ui.searching) CircularProgressIndicator(Modifier.size(16.dp), color = Muted, strokeWidth = 2.dp)
-            else Icon(Glyphs.Refresh, "Search again", Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).clickable { Remote.search() }.padding(7.dp), tint = Soft)
+            else Icon(Glyphs.Refresh, "Search again", Modifier.size(32.dp).clip(RoundedCornerShape(Corner.Medium)).clickable { Remote.search() }.padding(7.dp), tint = Soft)
         }
         if (others.isEmpty()) {
             Text(
@@ -458,14 +466,14 @@ private fun FindPanel(ui: RemoteUi) {
                     ui.found.isNotEmpty() -> "No other computer found."
                     else -> "No computer answered. Is SwitchMonitor open with Phone turned on?"
                 },
-                Modifier.padding(horizontal = 4.dp, vertical = 6.dp), fontSize = 14.sp, color = Soft,
+                Modifier.padding(horizontal = 4.dp, vertical = 6.dp), fontSize = TextSize.Body, color = Soft,
             )
         }
         for (pc in others) ComputerRow(pc.name, pc.host, null, false) { Remote.choose(pc.host, pc.port, pc.name) }
         if (!typing) {
             TextButton(onClick = { typing = true }) { Text("Not listed? Type its address", color = Soft) }
         } else {
-            Text("The address is in SwitchMonitor › Settings › Phone.", Modifier.padding(4.dp), fontSize = 13.sp, color = Muted)
+            Text("The address is in SwitchMonitor › Settings › Phone.", Modifier.padding(4.dp), fontSize = TextSize.Body, color = Muted)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = address, onValueChange = { address = it.trim() },
@@ -506,11 +514,11 @@ private fun CodeEntry(code: String, enabled: Boolean, onCode: (String) -> Unit) 
                     val ch = code.getOrNull(i)?.toString() ?: ""
                     val current = enabled && i == code.length
                     Box(
-                        Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(12.dp)).background(Raised)
-                            .border(1.dp, if (current) Text else Line, RoundedCornerShape(12.dp)),
+                        Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(Corner.Small)).background(Raised)
+                            .border(1.dp, if (current) Text else Line, RoundedCornerShape(Corner.Small)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(ch, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Text, textAlign = TextAlign.Center)
+                        Text(ch, fontSize = TextSize.Large, fontWeight = FontWeight.SemiBold, color = Text, textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -524,29 +532,29 @@ private fun CodePanel(ui: RemoteUi) {
     var code by rememberSaveable { mutableStateOf("") }
     fun submit() { if (code.length == 6 && !ui.enrolling) Remote.pair(code) }
     Panel {
-        Text("Pairing code", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Text)
+        Text("Pairing code", fontSize = TextSize.Title, fontWeight = FontWeight.SemiBold, color = Text)
         CodeEntry(code, enabled = !ui.enrolling, onCode = { typed -> code = typed; if (typed.length == 6) submit() })
         if (ui.verification.isNotEmpty()) {
             // The computer shows this same number when it asks its owner to allow this phone: if it differs, somebody is in between.
-            Text("Verification number", Modifier.padding(top = 16.dp), fontSize = 12.sp, color = Muted)
-            Text(ui.verification, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Text)
-            Text("The computer shows the same number when it asks to allow this phone. If it differs, do not allow it.", fontSize = 12.sp, color = Muted)
+            Text("Verification number", Modifier.padding(top = 16.dp), fontSize = TextSize.Small, color = Muted)
+            Text(ui.verification, fontSize = TextSize.Display, fontWeight = FontWeight.SemiBold, color = Text)
+            Text("The computer shows the same number when it asks to allow this phone. If it differs, do not allow it.", fontSize = TextSize.Small, color = Muted)
         }
         Spacer(Modifier.height(16.dp))
         Button(
             onClick = { submit() }, enabled = code.length == 6 && !ui.enrolling,
             colors = ButtonDefaults.buttonColors(containerColor = Text, contentColor = Ink),
             modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text("Pair", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+        ) { Text("Pair", fontSize = TextSize.Title, fontWeight = FontWeight.SemiBold) }
         if (ui.enrolling) {
             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(16.dp), color = Muted, strokeWidth = 2.dp)
-                Text("Waiting for the computer to allow it…", Modifier.padding(start = 10.dp), fontSize = 13.sp, color = Muted)
+                Text("Waiting for the computer to allow it…", Modifier.padding(start = 10.dp), fontSize = TextSize.Body, color = Muted)
             }
         }
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Glyphs.Check, null, Modifier.size(14.dp), tint = Green)
-            Text("Only phones paired with a code can control the displays.", Modifier.padding(start = 6.dp), fontSize = 12.sp, color = Muted)
+            Text("Only phones paired with a code can control the displays.", Modifier.padding(start = 6.dp), fontSize = TextSize.Small, color = Muted)
         }
         TextButton(onClick = { Remote.chooseMode("computer") }) { Text("Choose another computer", color = Soft) }
     }
@@ -558,21 +566,21 @@ private fun ComputerRow(name: String, host: String, note: String?, online: Boole
         Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(Corner.Medium))
             .background(Raised)
-            .border(1.dp, Line, RoundedCornerShape(16.dp))
+            .border(1.dp, Line, RoundedCornerShape(Corner.Medium))
             .clickable(onClick = onClick)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Text)
+            Text(name, fontSize = TextSize.Title, fontWeight = FontWeight.SemiBold, color = Text)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (note != null) {
                     Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (online) Green else Muted))
-                    Text(note, Modifier.padding(start = 6.dp, end = 8.dp), fontSize = 13.sp, color = Soft)
+                    Text(note, Modifier.padding(start = 6.dp, end = 8.dp), fontSize = TextSize.Body, color = Soft)
                 }
-                Text(host, fontSize = 13.sp, color = Muted)
+                Text(host, fontSize = TextSize.Body, color = Muted)
             }
         }
         Icon(Glyphs.ChevronRight, null, Modifier.size(18.dp), tint = Muted)

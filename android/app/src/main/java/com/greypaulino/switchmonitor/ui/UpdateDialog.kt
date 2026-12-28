@@ -1,5 +1,6 @@
 package com.greypaulino.switchmonitor.ui
 
+import com.greypaulino.switchmonitor.ui.theme.TextSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -48,38 +49,38 @@ fun UpdateDialog() {
         title = { Text("Updates", color = Text) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Installed: ${state.current}", color = Soft, fontSize = 14.sp)
+                Text("Installed: ${state.current}", color = Soft, fontSize = TextSize.Body)
                 when (state.step) {
-                    Updates.Step.Checking -> Text("Looking for updates…", color = Muted, fontSize = 14.sp)
-                    Updates.Step.UpToDate -> Text("SwitchMonitor is up to date.", color = Green, fontSize = 14.sp)
+                    Updates.Step.Checking -> Text("Looking for updates…", color = Muted, fontSize = TextSize.Body)
+                    Updates.Step.UpToDate -> Text("SwitchMonitor is up to date.", color = Green, fontSize = TextSize.Body)
                     Updates.Step.Available, Updates.Step.Downloading, Updates.Step.Ready -> {
-                        Text("Version ${state.latest} is available.", color = Text, fontSize = 16.sp)
-                        if (state.notes.isNotEmpty() && state.step == Updates.Step.Available) Text(state.notes, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                        Text("Version ${state.latest} is available.", color = Text, fontSize = TextSize.Title)
+                        if (state.notes.isNotEmpty() && state.step == Updates.Step.Available) Text(state.notes, color = Muted, fontSize = TextSize.Body, lineHeight = 18.sp)
                         if (state.step == Updates.Step.Downloading) {
                             LinearProgressIndicator(progress = { state.progress }, Modifier.fillMaxWidth(), color = Green, trackColor = Track)
-                            Text("Downloading… ${(state.progress * 100).toInt()}%", color = Muted, fontSize = 13.sp)
+                            Text("Downloading… ${(state.progress * 100).toInt()}%", color = Muted, fontSize = TextSize.Body)
                         }
                         if (state.step == Updates.Step.Ready) Text(
                             if (state.needsPermission) "Allow SwitchMonitor to install apps in the screen Android just opened, then come back and press Install."
                             else "Downloaded and checked. Android asks you to confirm the installation.",
-                            color = Muted, fontSize = 13.sp,
+                            color = Muted, fontSize = TextSize.Body,
                         )
                     }
-                    Updates.Step.Failed -> Text(state.error ?: "Something went wrong.", color = Warn, fontSize = 14.sp)
-                    Updates.Step.Idle -> if (state.lastCheck == 0L) Text("Not checked yet.", color = Muted, fontSize = 14.sp)
+                    Updates.Step.Failed -> Text(state.error ?: "Something went wrong.", color = Warn, fontSize = TextSize.Body)
+                    Updates.Step.Idle -> if (state.lastCheck == 0L) Text("Not checked yet.", color = Muted, fontSize = TextSize.Body)
                 }
                 if (state.lastCheck > 0) Text(
                     "Last checked ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(state.lastCheck))}",
-                    color = Muted, fontSize = 12.sp,
+                    color = Muted, fontSize = TextSize.Small,
                 )
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Check automatically", Modifier.weight(1f), color = Text, fontSize = 14.sp)
+                    Text("Check automatically", Modifier.weight(1f), color = Text, fontSize = TextSize.Body)
                     Switch(
                         checked = state.autoCheck, onCheckedChange = { Updates.setAutoCheck(context, it) },
-                        colors = SwitchDefaults.colors(checkedTrackColor = Green, checkedThumbColor = Ink),
+                        colors = SwitchDefaults.colors(),
                     )
                 }
-                Text("Once a day, and when the app opens. A notification tells you when there is a new version.", color = Muted, fontSize = 12.sp)
+                Text("Once a day, and when the app opens. A notification tells you when there is a new version.", color = Muted, fontSize = TextSize.Small)
             }
         },
         confirmButton = {

@@ -558,6 +558,29 @@ public sealed class SunPanelViewModel : ObservableObject
     }
 
     /// <summary>Linked: the other displays take the level of <paramref name="lead"/>.</summary>
+    // ---- Air brightness ----
+
+    // The display picked last, or the first one; with the chain on, all of them.
+    private SunRow? GestureRow => Selected is { IsOn: true, IsReady: true } chosen ? chosen : Rows.FirstOrDefault(r => r.IsOn && r.IsReady);
+
+    /// <summary>The level the gesture starts from.</summary>
+    public int GestureLevel => GestureRow?.Percent ?? 50;
+
+    /// <summary>The chain from the two-fist gesture: as the link button does, or for the group when this computer shows one display.</summary>
+    public void SetChain(bool on)
+    {
+        if (HasSeveral) Linked = on;
+        else main.SwitchGroupLink(on);
+    }
+
+    /// <summary>Sets it, and says where; null when there is no display to set.</summary>
+    public string? SetGesture(int percent)
+    {
+        if (GestureRow is not { } row) return null;
+        row.MoveTo(percent);
+        return Linked ? "all screens" : row.Name;
+    }
+
     public void Follow(SunRow lead)
     {
         if (!Linked || following || lead.Slider is not { } source) return;

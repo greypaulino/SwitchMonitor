@@ -14,7 +14,7 @@ public partial class App : Application
 {
     private const string InstanceName = "SwitchMonitor.v2.SingleInstance";
     private Mutex? instance;
-    private const string RestartedArgument = "--restarted";
+    internal const string RestartedArgument = "--restarted";
     private EventWaitHandle? activateSignal;
     private FileLog? log;
     private MainViewModel? model;
@@ -600,7 +600,7 @@ public partial class App : Application
         base.OnSessionEnding(e);
     }
 
-    private void ExitApp()
+    internal void ExitApp()
     {
         SayBye();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;

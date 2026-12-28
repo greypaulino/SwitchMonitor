@@ -125,13 +125,18 @@ public sealed record AppSettings
     /// </summary>
     public string ShareLayout { get; init; } = "";
 
-    /// <summary>Presence: the learned places (JSON), and dimming this computer's displays when the phone leaves them.</summary>
-    public string PresenceZones { get; init; } = "";
+    /// <summary>Presence: dimming this computer's displays when nobody is at the desk.</summary>
     public bool PresenceDim { get; init; }
+    /// <summary>Presence: what plays is paused when the person leaves, and resumes on return from where they left.</summary>
+    public bool PresencePause { get; init; }
+    /// <summary>Presence: this computer's own camera watches the desk.</summary>
+    public bool PresenceCamera { get; init; }
+    /// <summary>Air brightness: a gesture seen by this computer's camera sets the brightness.</summary>
+    public bool AirBrightness { get; init; }
+    public bool AirSound { get; init; }
     /// <summary>Phone locator (in Presence): the Alarm key is available.</summary>
     public bool PresenceLocator { get; init; }
     public int PresenceDimLevel { get; init; } = 10;
-    public string PresencePhone { get; init; } = "";
 
     /// <summary>The web page for phones without the app (not encrypted: a browser cannot do it on a plain address). Off unless turned on.</summary>
     public bool PhoneWebPage { get; init; }
@@ -254,11 +259,11 @@ public sealed record AppSettings
             SyncProfiles = root.TryGetProperty("syncProfiles", out var syncProfiles) && syncProfiles.ValueKind == JsonValueKind.True,
             ShareLayout = root.TryGetProperty("shareLayout", out var shareLayout) && shareLayout.ValueKind == JsonValueKind.String
                 && shareLayout.GetString() is { Length: <= 4000 } layoutText ? layoutText : "",
-            PresenceZones = root.TryGetProperty("presenceZones", out var zones) && zones.ValueKind == JsonValueKind.String
-                && zones.GetString() is { Length: <= 4000 } zonesText ? zonesText : "",
-            PresencePhone = root.TryGetProperty("presencePhone", out var presencePhone) && presencePhone.ValueKind == JsonValueKind.String
-                && presencePhone.GetString() is { Length: <= 200 } phoneId ? phoneId : "",
             PresenceDim = root.TryGetProperty("presenceDim", out var presenceDim) && presenceDim.ValueKind == JsonValueKind.True,
+            PresencePause = root.TryGetProperty("presencePause", out var presencePause) && presencePause.ValueKind == JsonValueKind.True,
+            PresenceCamera = root.TryGetProperty("presenceCamera", out var presenceCamera) && presenceCamera.ValueKind == JsonValueKind.True,
+            AirBrightness = root.TryGetProperty("airBrightness", out var airBrightness) && airBrightness.ValueKind == JsonValueKind.True,
+            AirSound = root.TryGetProperty("airSound", out var airSound) && airSound.ValueKind == JsonValueKind.True,
             PresenceLocator = root.TryGetProperty("presenceLocator", out var locator) && locator.ValueKind == JsonValueKind.True,
             PresenceDimLevel = root.TryGetProperty("presenceDimLevel", out var dimLevel) && dimLevel.TryGetInt32(out int dimValue) ? Math.Clamp(dimValue, 0, 100) : 10,
             PhoneWebPage = root.TryGetProperty("phoneWebPage", out var webPage) && webPage.ValueKind == JsonValueKind.True,
@@ -332,9 +337,11 @@ public sealed record AppSettings
             ["shareLayout"] = ShareLayout,
             ["explorerMenu"] = ExplorerMenu,
             ["phoneWebPage"] = PhoneWebPage,
-            ["presenceZones"] = PresenceZones,
-            ["presencePhone"] = PresencePhone,
             ["presenceDim"] = PresenceDim,
+            ["presencePause"] = PresencePause,
+            ["presenceCamera"] = PresenceCamera,
+            ["airBrightness"] = AirBrightness,
+            ["airSound"] = AirSound,
             ["presenceLocator"] = PresenceLocator,
             ["presenceDimLevel"] = PresenceDimLevel,
             ["language"] = Language,

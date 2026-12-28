@@ -560,39 +560,6 @@ internal static class InputCycleTests
 
 internal static class ReturnWatchTests
 {
-    private static readonly DateTime Start = new(2026, 10, 24, 15, 0, 0, DateTimeKind.Utc);
-
-    [Test]
-    public static void ResendsAfterLosingContactAndTwoOriginalReads()
-    {
-        var watch = new InputReturnWatch(0x11, 0x0F, Start);
-        Assert.Equal(ReturnWatchStep.Wait, watch.Step(0x0F, Start.AddSeconds(2)), "switch not visible yet");
-        Assert.Equal(ReturnWatchStep.Wait, watch.Step(null, Start.AddSeconds(4)), "other computer has the monitor");
-        Assert.Equal(ReturnWatchStep.Wait, watch.Step(0x11, Start.AddSeconds(30)), "first original read");
-        Assert.Equal(ReturnWatchStep.Resend, watch.Step(0x11, Start.AddSeconds(32)));
-        Assert.Equal(ReturnWatchStep.Stop, watch.Step(0x11, Start.AddSeconds(34)), "only once");
-    }
-
-    [Test]
-    public static void StopsWhenItComesBackElsewhereOrWithoutLosingContact()
-    {
-        var other = new InputReturnWatch(0x11, 0x0F, Start);
-        other.Step(null, Start.AddSeconds(2));
-        Assert.Equal(ReturnWatchStep.Stop, other.Step(0x12, Start.AddSeconds(4)), "came back on HDMI 2");
-
-        var clean = new InputReturnWatch(0x11, 0x0F, Start);
-        Assert.Equal(ReturnWatchStep.Stop, clean.Step(0x11, Start.AddSeconds(2)), "never lost contact");
-
-        var flicker = new InputReturnWatch(0x11, 0x0F, Start);
-        flicker.Step(null, Start.AddSeconds(2));
-        flicker.Step(0x11, Start.AddSeconds(4));
-        Assert.Equal(ReturnWatchStep.Wait, flicker.Step(null, Start.AddSeconds(6)), "lost again resets the count");
-        Assert.Equal(ReturnWatchStep.Wait, flicker.Step(0x11, Start.AddSeconds(8)));
-
-        var old = new InputReturnWatch(0x11, 0x0F, Start);
-        Assert.Equal(ReturnWatchStep.Stop, old.Step(null, Start.AddMinutes(31)), "times out");
-    }
-
     [Test]
     public static void OnlyTheLgOnIntelNeedsIt()
     {

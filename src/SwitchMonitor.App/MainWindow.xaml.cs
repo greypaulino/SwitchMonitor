@@ -325,7 +325,7 @@ public partial class MainWindow : Window
 
     private void SetUpMotion()
     {
-        foreach (var tab in NavTabs.Children.OfType<System.Windows.Controls.StackPanel>().SelectMany(p => p.Children.OfType<System.Windows.Controls.RadioButton>()))
+        foreach (var tab in NavButtons())
         {
             tab.Checked += (_, _) => PlaceNavIndicator(animate: true);
             tab.Unchecked += (_, _) => Dispatcher.InvokeAsync(() => PlaceNavIndicator(animate: true),
@@ -425,33 +425,35 @@ public partial class MainWindow : Window
             catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
     }
 
+    private IEnumerable<System.Windows.Controls.RadioButton> NavButtons() => NavTabs.Children.OfType<System.Windows.Controls.DockPanel>()
+        .SelectMany(d => d.Children.OfType<System.Windows.Controls.StackPanel>())
+        .SelectMany(p => p.Children.OfType<System.Windows.Controls.RadioButton>());
+
     private void PlaceNavIndicator(bool animate)
     {
-        var current = NavTabs.Children.OfType<System.Windows.Controls.StackPanel>()
-            .SelectMany(p => p.Children.OfType<System.Windows.Controls.RadioButton>())
-            .FirstOrDefault(t => t.IsChecked == true && t.ActualWidth > 0);
+        var current = NavButtons().FirstOrDefault(t => t.IsChecked == true && t.ActualHeight > 0);
         int length = animate ? 260 : 0;
         if (current is null)
         {
             NavIndicator.BeginAnimation(OpacityProperty, To(0, animate ? 160 : 0));
             return;
         }
-        double x = current.TranslatePoint(new Point(0, 0), NavTabs).X;
-        double width = Math.Max(0, current.ActualWidth - 4);
+        double y = current.TranslatePoint(new Point(0, 0), NavTabs).Y + 2;
+        double height = Math.Max(0, current.ActualHeight - 4);
         bool wasHidden = NavIndicator.Opacity < 0.5 || !navPlaced;
         if (wasHidden)
         {
             // Appearing (back from Settings): no slide from a stale place, just a fade in where it belongs.
-            NavIndicatorShift.BeginAnimation(System.Windows.Media.TranslateTransform.XProperty, null);
-            NavIndicator.BeginAnimation(WidthProperty, null);
-            NavIndicatorShift.X = x;
-            NavIndicator.Width = width;
+            NavIndicatorShift.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty, null);
+            NavIndicator.BeginAnimation(HeightProperty, null);
+            NavIndicatorShift.Y = y;
+            NavIndicator.Height = height;
             NavIndicator.BeginAnimation(OpacityProperty, To(1, animate ? 160 : 0));
         }
         else
         {
-            NavIndicatorShift.BeginAnimation(System.Windows.Media.TranslateTransform.XProperty, To(x, length));
-            NavIndicator.BeginAnimation(WidthProperty, To(width, length));
+            NavIndicatorShift.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty, To(y, length));
+            NavIndicator.BeginAnimation(HeightProperty, To(height, length));
             NavIndicator.BeginAnimation(OpacityProperty, To(1, 120));
         }
         navPlaced = true;

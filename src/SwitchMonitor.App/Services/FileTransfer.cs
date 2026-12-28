@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Threading;
 using SwitchMonitor.App.ViewModels;
+using SwitchMonitor.Core;
 using SwitchMonitor.Core.Diagnostics;
 using SwitchMonitor.Core.Remote;
 
@@ -98,7 +99,7 @@ public sealed class FileTransfer
         try
         {
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 81920, true);
-            return await SendStreamAsync(to, "file", info.Name, stream, info.Length, progress);
+            return await SendStreamAsync(to, IsTestBuild(info, to.IsPhone) ? "update" : "file", info.Name, stream, info.Length, progress);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -106,6 +107,14 @@ public sealed class FileTransfer
             return "That file cannot be read.";
         }
     }
+
+    private const long MaxUpdate = 500L * 1024 * 1024;
+    private static string UpdateFolder => Path.Combine(AppPaths.DataDirectory, "test-update");
+
+    /// <summary>A build of SwitchMonitor itself for that kind of device: it is offered there as a new version, not saved as a file.</summary>
+    private static bool IsTestBuild(FileInfo file, bool toPhone) => toPhone
+        ? file.Name.StartsWith("SwitchMonitor", StringComparison.OrdinalIgnoreCase) && file.Extension.Equals(".apk", StringComparison.OrdinalIgnoreCase)
+        : file.Name.Equals("SwitchMonitor.exe", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Sends a clipboard image (PNG) to every device that can receive it.</summary>
     public async Task SendImageToAllAsync(byte[] png)
@@ -165,20 +174,20 @@ public sealed class FileTransfer
     // ---- Receiving ----
 
     /// <summary>One piece arrived (from the server thread): pieces of one transfer are handled one after the other.</summary>
-    public void OnBlob(JsonElement message)
+    public void OnBlob(JsonElement message, bool fromComputer)
     {
         string id = Str(message, "id");
         if (id.Length == 0 || id.Length > 64) return;
         PurgeStale();
         if (!incoming.ContainsKey(id) && incoming.Count >= MaxTransfers) return;
         var transfer = incoming.GetOrAdd(id, _ => new Incoming());
-        lock (transfer) transfer.Work = transfer.Work.ContinueWith(_ => Process(id, transfer, message), TaskScheduler.Default).Unwrap();
+        lock (transfer) transfer.Work = transfer.Work.ContinueWith(_ => Process(id, transfer, message, fromComputer), TaskScheduler.Default).Unwrap();
     }
 
     private static string Str(JsonElement m, string name) => m.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
     private static long Num(JsonElement m, string name) => m.TryGetProperty(name, out var v) && v.TryGetInt64(out long n) ? n : 0;
 
-    private async Task Process(string id, Incoming t, JsonElement message)
+    private async Task Process(string id, Incoming t, JsonElement message, bool fromComputer)
     {
         try
         {
@@ -204,6 +213,33 @@ public sealed class FileTransfer
                     Drop(id, t);
                     await dispatcher.InvokeAsync(() => main.Clipboard?.ApplyImage(png));
                 }
+                return;
+            }
+
+            if (purpose == "update")
+            {
+                // Only a computer of the group may offer this one a new version.
+                if (!fromComputer || size > MaxUpdate) { Drop(id, t); return; }
+                if (index == 0)
+                {
+                    if (t.File is not null || t.Started) { Drop(id, t); return; }
+                    t.Started = true;
+                    t.From = Str(message, "fromName");
+                    Directory.CreateDirectory(UpdateFolder);
+                    t.Path = Path.Combine(UpdateFolder, "SwitchMonitor.exe");
+                    t.File = new FileStream(t.Path + ".part", FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+                }
+                if (t.File is null) return;
+                t.Received += bytes.Length;
+                if (t.Received > MaxUpdate) { Drop(id, t); return; }
+                await t.File.WriteAsync(bytes);
+                if (!last) return;
+                await t.File.DisposeAsync();
+                t.File = null;
+                File.Move(t.Path + ".part", t.Path, true);
+                string build = t.Path, sender = t.From.Length > 0 ? t.From : "Another computer";
+                Drop(id, t);
+                _ = dispatcher.InvokeAsync(() => InstallTestAsync(build, sender));
                 return;
             }
 
@@ -303,6 +339,32 @@ public sealed class FileTransfer
             log.Write(LogLevel.Debug, $"File transfer: a piece could not be handled: {error.Message}");
             Drop(id, t);
         }
+    }
+
+    /// <summary>Puts the received build where this one runs (same path, so the firewall and start-up entries still fit) and starts it,
+    /// only after Windows Hello confirms it here.</summary>
+    private async Task InstallTestAsync(string build, string sender)
+    {
+        void Say(string text) { log.Write(LogLevel.Info, "Test version: " + text); main.Notify?.Invoke("SwitchMonitor", Loc.T(text), () => { }); }
+        try
+        {
+            if (System.Diagnostics.FileVersionInfo.GetVersionInfo(build).ProductName != "SwitchMonitor") { Say("The file received is not SwitchMonitor."); return; }
+            string? problem = await WindowsHello.ConfirmAsync($"{sender} wants to replace SwitchMonitor on this computer with a test version.");
+            if (problem is not null) { Say($"Not installed. {problem}"); return; }
+            string current = Environment.ProcessPath!, old = current + ".old";
+            File.Delete(old);
+            File.Move(current, old);
+            try { File.Copy(build, current); }
+            catch { File.Move(old, current); throw; }
+            log.Write(LogLevel.Info, $"Test version from {sender} installed; restarting.");
+            System.Diagnostics.Process.Start(current, App.RestartedArgument);
+            ((App)Application.Current).ExitApp();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            Say($"Could not install the test version: {error.Message}");
+        }
+        finally { try { File.Delete(build); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
     }
 
     private void Drop(string id, Incoming t)

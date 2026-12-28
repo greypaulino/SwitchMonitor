@@ -19,7 +19,7 @@ public static class WindowsHello
         try
         {
             if (await UserConsentVerifier.CheckAvailabilityAsync() != UserConsentVerifierAvailability.Available)
-                return "Set up Windows Hello (a PIN is enough) in Windows Settings to open a phone's screen.";
+                return "Set up Windows Hello (a PIN is enough) in Windows Settings first.";
             owner.Show();
             owner.Activate();
             var result = await UserConsentVerifierInterop.RequestVerificationForWindowAsync(new WindowInteropHelper(owner).Handle, message);

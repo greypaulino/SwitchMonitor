@@ -3,35 +3,27 @@ using System.Windows.Threading;
 using SwitchMonitor.Core;
 using SwitchMonitor.Core.Vcp;
 using SwitchMonitor.Core.Diagnostics;
-using SwitchMonitor.Core.Presence;
 
 namespace SwitchMonitor.App.ViewModels;
 
 /// <summary>
-/// The Presence section: learns what the phone hears in front of this computer and, when it is carried elsewhere, dims
-/// this computer's displays; they come back when it returns. Without news from the phone nothing is ever dimmed.
+/// The Presence section: cameras (this computer's, or a phone or tablet's) say whether someone is at the desk; when nobody
+/// is, this computer's displays are dimmed, and they come back with the person. Without news from a camera nothing is ever dimmed.
 /// </summary>
 public sealed class PresenceViewModel : ObservableObject, IDisposable
 {
-    private const int CalibrationSeconds = 100;   // the phone scans every 31 s
     private const int StaleSeconds = 100;
-    private const int IdleSeconds = 30;           // never dimmed while the computer is being used; about one scan of the phone
+    private const int WatchedIdleSeconds = 5;     // a camera is sure and quick: no need to wait that long
     private const byte Brightness = 0x10;
 
     private readonly MainViewModel main;
     private readonly ICoreLog log;
     private readonly DispatcherTimer clock;
-    private readonly List<IReadOnlyDictionary<string, int>> learning = [];
     private readonly Dictionary<MonitorDevice, (uint Before, uint Dimmed)> dimmed = [];
     private readonly SemaphoreSlim writes = new(1, 1);   // dim and restore never interleave
-    private Zone? zone;
     private DateTime? heard;
-    private string phone = "";
-    private string learningPhone = "";
-    private int left;           // seconds of calibration left
-    private bool atComputer;    // what the last scan said
-    private bool armed;         // the phone was seen at the computer: only then does leaving count
-    private string note = "";
+    private bool atComputer;    // what the cameras said last
+    private bool armed;         // someone was seen at the desk: only then does leaving count
     private bool dimming;       // the displays were asked to dim and not yet to come back
     private CancellationTokenSource fade = new();   // the fade in progress, if any: a new one (or a return) stops it where it is
     private const int FadeOutMs = 2600, FadeInMs = 1100;
@@ -40,23 +32,35 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
     {
         this.main = main;
         this.log = log;
-        zone = Zones.Parse(main.Settings.PresenceZones).FirstOrDefault(z => z.Name == Zones.Computer);
-        CalibrateCommand = new RelayCommand(Calibrate);
-        ForgetCommand = new RelayCommand(Forget);
+        webcam = new Services.PcCameraWatch(log, (here, away) =>
+            {
+                if (Camera) OnCamera(ThisCamera, here, away);
+                if (Air || Sound) AirAtDesk(here);
+            },
+            text => { webcamStatus = Camera ? text : ""; Raise(nameof(CameraStatus)); });
+        airWatch = new Services.PcAirWatch(log, ShowAir, text => { airStatus = text; Raise(nameof(AirStatus)); Raise(nameof(SoundStatus)); })
+        {
+            Level = kind => kind == Services.AirGesture.Kinds.Sound ? Services.WindowsVolume.Read()?.Percent ?? 50 : CurrentBrightness?.Invoke() ?? 50,
+            BrightnessOn = () => Air,
+            SoundOn = () => Sound,
+            Chained = () => main.Settings.LinkBrightness,
+            Chain = on => { SetChain?.Invoke(on); island.Chain(on); },
+        };
+        if (main.Settings.PresenceCamera || Air || Sound) webcam.Start();
         clock = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Tick(), Dispatcher.CurrentDispatcher);
     }
 
-    public RelayCommand CalibrateCommand { get; }
-    public RelayCommand ForgetCommand { get; }
-    public RelayCommand AlarmCommand => alarmCommand ??= new RelayCommand(Alarm);
-    private RelayCommand? alarmCommand;
-
-    /// <summary>Sends the locator's order to a phone (set by the phone bridge) and lists the phones online.</summary>
+    /// <summary>Sends the locator's order to a device (set by the phone bridge) and lists the devices with the app online.</summary>
     public Func<string, bool, Task<bool>>? SendLocate { get; init; }
-    public Func<IReadOnlyList<string>>? Phones { get; init; }
+    public Func<IReadOnlyList<(string Id, string Name)>>? Phones { get; init; }
 
-    private string? ringingPhone;   // the phone that was asked to ring
+    private readonly HashSet<string> ringing = [];   // the devices that were asked to ring
     private string locatorNote = "";
+
+    /// <summary>One device the Locator can make ring.</summary>
+    public sealed record RingDevice(string Id, string Name, string Action, RelayCommand Command);
+    public System.Collections.ObjectModel.ObservableCollection<RingDevice> Devices { get; } = [];
+    private string devicesShown = "";
 
     public bool Locator
     {
@@ -65,74 +69,56 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
         {
             if (value == Locator) return;
             main.UpdateSettings(main.Settings with { PresenceLocator = value }, shortcutsChanged: false);
-            if (!value && ringingPhone is not null) Alarm();   // switching it off silences the phone
+            if (!value) foreach (var id in ringing.ToArray()) _ = RingAsync(id, false);   // switching it off silences them
             Raise();
-            RaiseLocator();
+            RefreshDevices();
         }
     }
 
-    public bool Ringing => ringingPhone is not null;
-    public string AlarmText => Loc.T(Ringing ? "Stop alarm" : "Alarm");
-    public string LocatorDetail => Loc.T(locatorNote.Length > 0 ? locatorNote : Ringing ? "The phone is ringing. Stop it here or on the phone." : "Makes the phone ring at full volume while its screen brightens and dims, until it is stopped.");
+    public string LocatorDetail => Loc.T(locatorNote.Length > 0 ? locatorNote : Devices.Count == 0 ? "No device is connected." :
+        "Makes a device ring at full volume while its screen brightens and dims, until it is stopped.");
 
-    private void RaiseLocator()
+    public bool IsRinging(string id) => ringing.Contains(id);
+
+    public async Task RingAsync(string id, bool on)
     {
-        Raise(nameof(Ringing));
-        Raise(nameof(AlarmText));
-        Raise(nameof(LocatorDetail));
-        Raise(nameof(CanAlarm));
+        if (SendLocate is null) return;
+        if (!on) ringing.Remove(id);
+        bool sent = await SendLocate(id, on);
+        locatorNote = on && !sent ? "The device did not answer." : "";
+        if (on && sent) ringing.Add(id);
+        RefreshDevices();
     }
 
-    public bool CanAlarm => Locator || Ringing;
-
-    private async void Alarm()
+    private void RefreshDevices()
     {
-        if (ringingPhone is { } ringing)
+        var online = Locator ? Phones?.Invoke() ?? [] : [];
+        string now = string.Join("|", online.Select(d => $"{d.Id}={d.Name}:{ringing.Contains(d.Id)}"));
+        if (now != devicesShown)
         {
-            ringingPhone = null;
-            locatorNote = "";
-            RaiseLocator();
-            if (SendLocate is not null) await SendLocate(ringing, false);
-            return;
+            devicesShown = now;
+            Devices.Clear();
+            foreach (var (id, name) in online)
+                Devices.Add(new RingDevice(id, name, Loc.T(ringing.Contains(id) ? "Stop" : "Ring"), new RelayCommand(() => _ = RingAsync(id, !ringing.Contains(id)))));
         }
-        if (!Locator || SendLocate is null) return;
-        var online = Phones?.Invoke() ?? [];
-        string? target = online.Contains(main.Settings.PresencePhone) ? main.Settings.PresencePhone : online.FirstOrDefault();
-        if (target is null) { locatorNote = "No phone is connected."; RaiseLocator(); return; }
-        locatorNote = "";
-        bool sent = await SendLocate(target, true);
-        if (!sent) { locatorNote = "The phone did not answer."; RaiseLocator(); return; }
-        ringingPhone = target;
-        RaiseLocator();
+        Raise(nameof(LocatorDetail));
     }
 
-    /// <summary>The phone's alarm was stopped on the phone itself.</summary>
+    /// <summary>A device's alarm was stopped on the device itself.</summary>
     public void OnLocateStopped(string phoneId)
     {
-        if (ringingPhone != phoneId) return;
-        ringingPhone = null;
-        RaiseLocator();
+        if (ringing.Remove(phoneId)) RefreshDevices();
     }
 
-    public bool HasZone => zone is not null;
-    public bool IsCalibrating => left > 0;
     private bool Live => heard is { } at && (DateTime.UtcNow - at).TotalSeconds < StaleSeconds;
 
     public string Status => Loc.T(
-        IsCalibrating ? "Learning this place" :
-        zone is null ? "Not set up yet" :
-        !Live ? "Waiting for the phone" :
+        !Watched ? (Camera ? "Waiting for the camera" : "Not watching") :
         atComputer ? "You are at this computer" : "You are away");
 
     public string Detail => Loc.T(
-        IsCalibrating ? $"Stay here with the phone. {left} s left, {learning.Count} readings." :
-        note.Length > 0 ? note :
-        zone is null ? "Turn on Presence in the phone app's menu, sit where you work and press the button." :
-        !Live ? "Open SwitchMonitor on the phone and check that Presence is on." :
-        dimmed.Count > 0 ? "The displays are dimmed until you come back." :
-        "The phone says where you are about every half minute.");
-
-    public string CalibrateText => Loc.T(IsCalibrating ? "Cancel" : zone is null ? "My computer is here" : "Learn this place again");
+        Watched ? (dimmed.Count > 0 ? "The displays are dimmed until you come back." : "A camera of yours is watching the desk.") :
+        Camera ? "The camera has not looked yet." : "Turn on this computer's camera, or camera presence on a phone or tablet.");
 
     public bool Dim
     {
@@ -160,32 +146,195 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
         }
     }
 
+    public RelayCommand DimDownCommand => new(() => DimLevel = ((int)DimLevel - 10) / 10 * 10);
+    public RelayCommand DimUpCommand => new(() => DimLevel = ((int)DimLevel + 10) / 10 * 10);
+
     public string DimLevelText => $"{main.Settings.PresenceDimLevel}%";
 
-    /// <summary>What a phone heard in one scan (called on the UI thread).</summary>
-    public void OnReading(string phoneId, IReadOnlyDictionary<string, int> scan)
+    // ---- A phone or tablet that watches with its camera: it says whether it sees someone, and that counts over the Wi-Fi ----
+
+    private const string ThisCamera = "this computer";
+    private readonly Dictionary<string, (DateTime At, bool Here)> cameras = [];   // what each camera watching said last
+    private bool Watched => cameras.Values.Any(c => (DateTime.UtcNow - c.At).TotalSeconds < 45);
+    private readonly Services.PcCameraWatch webcam;
+    private string webcamStatus = "";
+
+    public void OnCamera(string phoneId, bool here, int awaySeconds = 0)
     {
-        if (IsCalibrating)
-        {
-            if (learningPhone.Length == 0) learningPhone = phoneId;
-            if (phoneId == learningPhone) learning.Add(scan);
-            Refresh();
-            return;
-        }
-        if (zone is null) return;
-        if (phone.Length == 0) phone = main.Settings.PresencePhone;
-        if (phoneId != phone) return;   // only the phone that was calibrated counts
-        heard = DateTime.UtcNow;
-        note = "";
-        atComputer = Zones.Match([zone], scan) == Zones.Computer;
-        if (atComputer) { armed = true; Restore(); }
+        var now = DateTime.UtcNow;
+        cameras[phoneId] = (now, here);
+        heard = now;
+        // Seen by any of them is here.
+        bool seen = cameras.Values.Any(c => c.Here && (now - c.At).TotalSeconds < 45);
+        if (!seen && atComputer) leftAt = now.AddSeconds(-awaySeconds);
+        atComputer = seen;
+        if (seen) { armed = true; Back(); }
         Refresh();
     }
 
-    /// <summary>The phone turned Presence off.</summary>
+    /// <summary>This computer's own camera watches the desk, with or without a phone or tablet doing it too.</summary>
+    public bool Camera
+    {
+        get => main.Settings.PresenceCamera;
+        set
+        {
+            if (value == Camera) return;
+            main.UpdateSettings(main.Settings with { PresenceCamera = value }, shortcutsChanged: false);
+            if (value) webcam.Start();
+            else
+            {
+                if (!Air && !Sound) webcam.Stop();
+                cameras.Remove(ThisCamera);
+                webcamStatus = "";
+                if (!Watched) Lose();
+                Raise(nameof(CameraStatus));
+            }
+            Raise();
+            Refresh();
+        }
+    }
+
+    public string CameraStatus => webcamStatus.Split('|') is [var text, var percent] ? $"{Loc.T(text)} {percent}%" : Loc.T(webcamStatus);
+
+    // ---- Air brightness: a gesture in front of this computer's camera ----
+
+    private readonly Services.PcAirWatch airWatch;
+    private string airStatus = "";
+
+    /// <summary>Sets the brightness as a slider move would and says where (set by the phone bridge).</summary>
+    public Func<int, string?>? SetBrightness { get; set; }
+    private readonly Services.AirIsland island = new();
+    public Func<int>? CurrentBrightness { get; set; }
+    public Action<bool>? SetChain { get; set; }
+
+    public bool Air
+    {
+        get => main.Settings.AirBrightness;
+        set
+        {
+            if (value == Air) return;
+            main.UpdateSettings(main.Settings with { AirBrightness = value }, shortcutsChanged: false);
+            AirChanged(value);
+            Raise();
+        }
+    }
+
+    /// <summary>The volume by hand, the twin of Air brightness.</summary>
+    public bool Sound
+    {
+        get => main.Settings.AirSound;
+        set
+        {
+            if (value == Sound) return;
+            main.UpdateSettings(main.Settings with { AirSound = value }, shortcutsChanged: false);
+            AirChanged(value);
+            Raise();
+        }
+    }
+
+    // The camera first looks for someone at the desk; the hand is only read while there is.
+    private void AirChanged(bool on)
+    {
+        if (on) webcam.Start();
+        else if (!Air && !Sound)
+        {
+            StopAir();
+            airStatus = "";
+            if (!Camera) webcam.Stop();
+        }
+        Raise(nameof(AirStatus));
+        Raise(nameof(SoundStatus));
+    }
+
+    public string SoundStatus => Loc.T(Sound && airStatus.Length > 0 ? airStatus : "Both palms together like a pyramid, lower one, move the other across your body");
+
+    public string AirStatus => Loc.T(Air && airStatus.Length > 0 ? airStatus : "Fist on your palm, then move the open hand across your body");
+
+    private void AirAtDesk(bool here)
+    {
+        if (here && !airWatch.On)
+        {
+            webcam.Borrowed = () => airWatch.Latest;
+            airWatch.Start();
+        }
+        else if (!here && !airWatch.Adjusting)   // hands held up may hide the person: not in the middle of a gesture
+        {
+            if (airWatch.On) StopAir();
+            airStatus = "Paused: nobody at the desk.";
+            Raise(nameof(AirStatus));
+            Raise(nameof(SoundStatus));
+        }
+    }
+
+    private void StopAir()
+    {
+        airWatch.Stop();
+        webcam.Borrowed = null;
+        island.Hide();
+    }
+
+    /// <summary>The same island for a gesture read by another device of the group, which sets the value itself.</summary>
+    public void ShowRemoteAir(int? value, bool sound, bool set, string? where)
+    {
+        if (value is not { } percent) island.Hide();
+        else island.Show(Math.Clamp(percent, 0, 100), set ? where ?? "" : null, sound);
+    }
+
+    // The island shows what would be set; closing the hand sets it, and a gesture given up takes it away.
+    private void ShowAir(Services.AirGesture.Kinds kind, int? value, bool kept)
+    {
+        bool sound = kind == Services.AirGesture.Kinds.Sound;
+        if (value is not { } percent) island.Hide();
+        else if (!kept) island.Show(percent, sound: sound, hold: true, chain: sound ? null : main.Settings.LinkBrightness, from: airWatch.From);
+        else if (sound)
+        {
+            if (Services.WindowsVolume.SetPercent(percent)) island.Show(percent, "", sound: true, from: airWatch.From);
+            else island.Hide();
+        }
+        else if (SetBrightness?.Invoke(percent) is { } where) island.Show(percent, where, chain: main.Settings.LinkBrightness, from: airWatch.From);
+        else island.Hide();
+    }
+
+    // ---- What plays: paused while away, then taken back what played unwatched ----
+
+    private DateTime leftAt = DateTime.UtcNow;
+    private Task<IReadOnlyList<Windows.Media.Control.GlobalSystemMediaTransportControlsSession>>? pausing;
+    private TimeSpan unwatched;
+
+    public bool Pause
+    {
+        get => main.Settings.PresencePause;
+        set
+        {
+            if (value == Pause) return;
+            main.UpdateSettings(main.Settings with { PresencePause = value }, shortcutsChanged: false);
+            Raise();
+        }
+    }
+
+    private void PauseMedia()
+    {
+        if (pausing is not null) return;
+        // Gone since the camera last saw them, or since their last key or mouse movement: whichever is later.
+        var seen = DateTime.UtcNow.AddSeconds(-IdleFor());
+        unwatched = DateTime.UtcNow - (leftAt > seen ? leftAt : seen);
+        pausing = Services.ActiveMedia.PauseAllAsync();
+    }
+
+    /// <summary>The person is here again (seen, or using the computer).</summary>
+    private async void Back()
+    {
+        Restore();
+        if (pausing is not { } task) return;
+        pausing = null;
+        await Services.ActiveMedia.ResumeAsync(await task, unwatched);
+    }
+
+    /// <summary>A phone or tablet stopped watching with its camera.</summary>
     public void OnOff(string phoneId)
     {
-        if (phoneId != main.Settings.PresencePhone) return;
+        if (!cameras.Remove(phoneId)) return;
+        if (Watched) return;   // another camera still watches
         Lose();
     }
 
@@ -198,51 +347,17 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
         Refresh();
     }
 
-    private void Calibrate()
-    {
-        if (IsCalibrating) { left = 0; Refresh(); return; }
-        Restore();
-        learning.Clear();
-        learningPhone = "";
-        note = "";
-        left = CalibrationSeconds;
-        Refresh();
-    }
-
-    private void Forget()
-    {
-        zone = null;
-        phone = "";
-        left = 0;
-        main.UpdateSettings(main.Settings with { PresenceZones = "", PresencePhone = "" }, shortcutsChanged: false);
-        Lose();
-    }
-
-    private void Finish()
-    {
-        // Learning again with the same phone widens what is known; another phone starts over.
-        var known = learningPhone == main.Settings.PresencePhone ? zone : null;
-        if (Zones.Learn(known, Zones.Computer, learning) is not { } learned)
-        {
-            note = "The phone was not heard enough. Turn on Presence on it and try again.";
-            return;
-        }
-        zone = learned;
-        phone = learningPhone;
-        main.UpdateSettings(main.Settings with { PresenceZones = Zones.ToJson([learned]), PresencePhone = phone }, shortcutsChanged: false);
-        heard = DateTime.UtcNow;
-        armed = true;
-        atComputer = true;
-    }
-
     private void Tick()
     {
-        if (IsCalibrating && --left == 0) { Finish(); Refresh(); return; }
-        if (IsCalibrating) { Refresh(); return; }
+        if (Locator) RefreshDevices();
         if (heard is not null && !Live) { Lose(); return; }
         uint idle = IdleFor();
-        if (dimming && idle < 2) Restore();   // someone is at the keyboard or mouse: no waiting for the next scan
-        else if (!dimming && Dim && armed && Live && !atComputer && idle >= IdleSeconds) DimDisplays();
+        if ((dimming || pausing is not null) && idle < 2) Back();   // someone is at the keyboard or mouse: no waiting for the next look
+        else if (armed && Live && !atComputer && idle >= WatchedIdleSeconds)
+        {
+            if (Pause) PauseMedia();
+            if (!dimming && Dim) DimDisplays();
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -260,11 +375,8 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
 
     private void Refresh()
     {
-        Raise(nameof(HasZone));
-        Raise(nameof(IsCalibrating));
         Raise(nameof(Status));
         Raise(nameof(Detail));
-        Raise(nameof(CalibrateText));
     }
 
     // ---- The displays. Written straight to each one: no chain, no profile and no setting learns the dimmed level. ----
@@ -364,6 +476,9 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
     /// <summary>Closing the program leaves the displays as they were.</summary>
     public void Dispose()
     {
+        webcam.Dispose();
+        airWatch.Dispose();
+        island.Hide();
         clock.Stop();
         foreach (var (device, level) in dimmed.ToArray())
             Try(device, () => { if (Math.Abs((long)device.Read(Brightness).Current - level.Dimmed) <= 2) device.Write(Brightness, level.Before); });

@@ -93,6 +93,42 @@ public static class ActiveMedia
         }
     }
 
+    /// <summary>Pauses whatever is playing now (Presence: the person left) and returns what it paused.</summary>
+    public static async Task<IReadOnlyList<GlobalSystemMediaTransportControlsSession>> PauseAllAsync()
+    {
+        var paused = new List<GlobalSystemMediaTransportControlsSession>();
+        try
+        {
+            manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            foreach (var s in manager.GetSessions())
+                if (s.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing && await s.TryPauseAsync())
+                    paused.Add(s);
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or InvalidCastException or UnauthorizedAccessException) { manager = null; }
+        return paused;
+    }
+
+    /// <summary>Goes back what played unwatched and plays again. What the person already started or changed is left alone.</summary>
+    public static async Task ResumeAsync(IReadOnlyList<GlobalSystemMediaTransportControlsSession> paused, TimeSpan unwatched)
+    {
+        foreach (var session in paused)
+        {
+            try
+            {
+                if (session.GetPlaybackInfo()?.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused) continue;
+                var line = session.GetTimelineProperties();
+                if (line.EndTime > TimeSpan.Zero)   // a live stream has no place to go back to
+                {
+                    var target = line.Position - unwatched;
+                    if (target < line.MinSeekTime) target = line.MinSeekTime;
+                    await session.TryChangePlaybackPositionAsync(target.Ticks);
+                }
+                await session.TryPlayAsync();
+            }
+            catch (Exception error) when (error is COMException or InvalidOperationException or InvalidCastException or UnauthorizedAccessException) { }
+        }
+    }
+
     /// <summary>play/pause, next, prev, seekfwd, seekback on the active program; false when there is none (the caller uses the media keys).</summary>
     public static async Task<bool> CommandAsync(string key)
     {

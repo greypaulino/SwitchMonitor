@@ -43,7 +43,10 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         store = new PhoneStore();
         Eco = new Ecosystem();
         Task.Run(CheckFirewall);
-        Presence = new PresenceViewModel(main, log) { SendLocate = LocateAsync, Phones = () => ScreenPhones().Select(p => p.Id).ToArray() };
+        Presence = new PresenceViewModel(main, log) { SendLocate = LocateAsync, Phones = ScreenPhones };
+        Presence.CurrentBrightness = () => panel.GestureLevel;
+        Presence.SetBrightness = panel.SetGesture;
+        Presence.SetChain = panel.SetChain;
         server = new RemoteServer(store, this, log, ecosystem: Eco) { Enrolling = AskToAdmit, AllowUnencryptedPage = main.Settings.PhoneWebPage };
         _ = ActiveMedia.PrimeAsync();
         push = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => _ = PushIfChangedAsync(), dispatcher);
@@ -174,6 +177,7 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         try
         {
             server.Start();
+            keepWifi ??= new KeepWifi(log);
             problem = null;
         }
         catch (SocketException error)
@@ -343,6 +347,85 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         if (main.Settings.PhoneInput) main.Share?.OnPhoneInput(message);
     }
 
+    private readonly Dictionary<string, ScreenStreamer> streams = new();
+    private readonly System.Collections.Generic.Dictionary<string, DateTime> monitorNoticed = new();
+
+    /// <summary>A phone or tablet shows one of this computer's monitors. Seeing the screen is allowed as much as using the mouse.</summary>
+    public void MonitorEvent(string phoneId, string phoneName, JsonElement message)
+    {
+        string op = message.TryGetProperty("op", out var o) ? o.GetString() ?? "" : "";
+        Task<bool> Send(JsonObject reply) => server.SendToPhoneAsync(phoneId, reply);
+        lock (streams)
+        {
+            if (op == "ack")
+            {
+                if (streams.TryGetValue(phoneId, out var running) && message.TryGetProperty("n", out var n) && n.TryGetInt64(out long picture)) running.Ack(picture);
+                return;
+            }
+            if (streams.Remove(phoneId, out var old)) old.Dispose();
+            if (op == "stop") { if (old is not null) monitorNoticed[phoneId] = DateTime.UtcNow; return; }
+            if (!main.Settings.PhoneInput)
+            {
+                _ = Send(new JsonObject { ["type"] = "monitor", ["op"] = "error", ["text"] = $"Allow the phone as mouse and keyboard in SwitchMonitor on {ComputerName} first." });
+                return;
+            }
+            if (op == "list") dispatcher.BeginInvoke(() => _ = Send(new JsonObject { ["type"] = "monitor", ["op"] = "screens", ["screens"] = ScreenStreamer.Screens(ScreenName) }));
+            else if (op == "start" && message.TryGetProperty("screen", out var s) && s.GetString() is { } screen)
+            {
+                int max = message.TryGetProperty("max", out var m) && m.TryGetInt32(out int side) ? side : 1920;
+                bool patches = message.TryGetProperty("patches", out var p) && p.ValueKind == JsonValueKind.True;
+                streams[phoneId] = new ScreenStreamer(screen, max, patches, Send);
+                log.Write(LogLevel.Info, $"\"{phoneName}\" is showing a monitor of this computer.");
+                // Said when it begins, not again for each change of screen (nor for going out and back within a few minutes).
+                bool already = old is not null || monitorNoticed.TryGetValue(phoneId, out var said) && DateTime.UtcNow - said < TimeSpan.FromMinutes(5);
+                monitorNoticed[phoneId] = DateTime.UtcNow;
+                if (!already) dispatcher.BeginInvoke(() => main.Notify?.Invoke("SwitchMonitor", $"{phoneName} is showing a monitor of this computer.", () => { }));
+            }
+        }
+    }
+
+    /// <summary>What to call the monitor Windows knows as <paramref name="gdi"/>: its own name, or "Laptop Dell screen" for a laptop's panel.</summary>
+    private string? ScreenName(string gdi)
+    {
+        var monitor = main.Monitors.FirstOrDefault(m => !m.IsRemote && string.Equals(m.GdiName, gdi, StringComparison.OrdinalIgnoreCase));
+        if (monitor is null) return null;
+        if (!monitor.Device.Identity.IsBuiltIn) return Core.DisplayNames.For(monitor.Device);
+        // "Laptop DELL N5050": the maker alone, written as a name.
+        var words = (monitor.Device.Identity.Label ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length < 2) return "Laptop screen";
+        string maker = words[1].Length > 3 ? words[1][..1].ToUpperInvariant() + words[1][1..].ToLowerInvariant() : words[1];
+        return $"Laptop {maker} screen";
+    }
+
+    private KeepWifi? keepWifi;
+    private readonly PcMouseRecorder recorder = new();
+    private (string Phone, long Id)? recording;
+
+    /// <summary>A phone records this computer's mouse: allowed as much as that phone moving it.</summary>
+    public void RecordEvent(string phoneId, JsonElement message)
+    {
+        if (!message.TryGetProperty("id", out var i) || !i.TryGetInt64(out long id)) return;
+        bool on = message.TryGetProperty("on", out var o) && o.ValueKind == JsonValueKind.True;
+        lock (recorder)
+        {
+            if (on)
+            {
+                if (!main.Settings.PhoneInput || main.Share is not { } share) return;
+                var (x, y) = share.MarkStart(id);
+                recorder.Start(x, y);
+                recording = (phoneId, id);
+                log.Write(LogLevel.Info, "A paired phone is recording this computer's mouse.");
+            }
+            else if (recording is { } now && now.Phone == phoneId && now.Id == id)
+            {
+                recording = null;
+                var steps = recorder.Stop() ?? new JsonArray();
+                log.Write(LogLevel.Info, $"Mouse recording ended: {steps.Count} steps sent to the phone.");
+                _ = server.SendToPhoneAsync(phoneId, new JsonObject { ["type"] = "recorded", ["id"] = id, ["steps"] = steps });
+            }
+        }
+    }
+
     public Task<JsonObject> StateAsync() => dispatcher.InvokeAsync(BuildState).Task;
 
     /// <summary>Another computer reads or writes one of this computer's displays: found here, run on a worker thread.</summary>
@@ -422,6 +505,11 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         {
             ["computer"] = ComputerName,
             ["portable"] = IsPortable,
+            // This version passes the group's recordings between its devices and can send a monitor.
+            ["relay"] = true,
+            ["presence"] = new JsonObject { ["dim"] = main.Settings.PresenceDim, ["pause"] = main.Settings.PresencePause, ["level"] = main.Settings.PresenceDimLevel },
+            // The layout of the monitors: a recording of the mouse belongs to it.
+            ["screens"] = string.Join(";", System.Windows.Forms.Screen.AllScreens.Select(s => $"{s.Bounds.X},{s.Bounds.Y},{s.Bounds.Width},{s.Bounds.Height}").Order(StringComparer.Ordinal)),
             ["media"] = MediaState(),
             ["devices"] = DeviceHost.Inventory(main.Monitors.Where(m => !m.IsRemote && m.IsControllable && m.IsLoaded && !m.IsUnavailable && m.Device.IsActive).Select(m => m.Device), Core.DisplayNames.For,
                 d => main.Monitors.FirstOrDefault(m => ReferenceEquals(m.Device, d)) is { } vm ? main.HomeInput(vm) : null),
@@ -621,18 +709,48 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
 
     public void PresenceEvent(string phoneId, string phoneName, JsonElement message)
     {
+        // The Locator asked from a device: the others that are connected, and making one ring or be quiet.
+        if (message.TryGetProperty("ring", out var ring) && ring.ValueKind == JsonValueKind.String)
+        {
+            string target = ring.GetString() ?? "";
+            bool sound = message.TryGetProperty("on", out var s) && s.ValueKind == JsonValueKind.True;
+            _ = dispatcher.InvokeAsync(async () =>
+            {
+                if (target.Length > 0 && target != phoneId) await Presence.RingAsync(target, sound);
+                var list = new JsonArray();
+                foreach (var (id, name) in ScreenPhones())
+                    if (id != phoneId) list.Add(new JsonObject { ["id"] = id, ["name"] = name, ["ringing"] = Presence.IsRinging(id) });
+                await server.SendToPhoneAsync(phoneId, new JsonObject { ["type"] = "ringList", ["devices"] = list });
+            });
+            return;
+        }
+        // The settings of this computer's Presence, changed from the app.
+        if (message.TryGetProperty("set", out var set) && set.ValueKind == JsonValueKind.True)
+        {
+            bool? dim = message.TryGetProperty("dim", out var d) && d.ValueKind is JsonValueKind.True or JsonValueKind.False ? d.GetBoolean() : null;
+            bool? pause = message.TryGetProperty("pause", out var p) && p.ValueKind is JsonValueKind.True or JsonValueKind.False ? p.GetBoolean() : null;
+            int? level = message.TryGetProperty("level", out var l) && l.TryGetInt32(out int number) ? number : null;
+            _ = dispatcher.InvokeAsync(() =>
+            {
+                if (dim is { } wanted) Presence.Dim = wanted;
+                if (pause is { } stop) Presence.Pause = stop;
+                if (level is { } percent) Presence.DimLevel = percent;
+            });
+            return;
+        }
         if (!message.TryGetProperty("on", out var on) || on.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return;
         if (!on.GetBoolean())
         {
             _ = dispatcher.InvokeAsync(() => Presence.OnOff(phoneId));
             return;
         }
-        if (!message.TryGetProperty("aps", out var aps) || aps.ValueKind != JsonValueKind.Object) return;
-        var scan = new Dictionary<string, int>();
-        foreach (var ap in aps.EnumerateObject().Take(16))
-            if (ap.Value.ValueKind == JsonValueKind.Number && ap.Value.TryGetInt32(out int rssi) && rssi is >= -120 and <= 0 && ap.Name.Length <= 32)
-                scan[ap.Name] = rssi;
-        if (scan.Count > 0) _ = dispatcher.InvokeAsync(() => Presence.OnReading(phoneId, scan));
+        if (message.TryGetProperty("here", out var here) && here.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            bool seen = here.GetBoolean();
+            int away = message.TryGetProperty("away", out var a) && a.TryGetInt32(out int s) ? Math.Clamp(s, 0, 600) : 0;
+            _ = dispatcher.InvokeAsync(() => Presence.OnCamera(phoneId, seen, away));
+            return;
+        }
     }
 
     // ---- Phones and tablets whose screen brightness is set from here (their video comes from another program) ----
@@ -705,7 +823,12 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         });
     }
 
-    public void ScreenGone(string phoneId) => dispatcher.InvokeAsync(() => { watchers.Remove(phoneId); RemoveScreen(phoneId); mirror?.Lost(phoneId); });
+    public void ScreenGone(string phoneId)
+    {
+        // A recording of the mouse does not go on for a phone that left.
+        lock (recorder) { if (recording is { } now && now.Phone == phoneId) { recording = null; recorder.Stop(); } }
+        dispatcher.InvokeAsync(() => { watchers.Remove(phoneId); RemoveScreen(phoneId); mirror?.Lost(phoneId); });
+    }
 
     private void RemoveScreen(string phoneId)
     {
@@ -726,7 +849,7 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         }
     }
 
-    public void BlobEvent(JsonElement message, string? deviceId) => main.Transfers?.OnBlob(message);
+    public void BlobEvent(JsonElement message, string? deviceId) => main.Transfers?.OnBlob(message, deviceId is not null);
 
     /// <summary>The phones connected now, and a way to send to one of them (files and images).</summary>
     public IReadOnlyList<Core.Remote.PairedPhone> PhonesOnline => server.PhonesOnline;
@@ -882,6 +1005,11 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
             case "preferred":
                 if (Row() is not { IsOn: true } preferred) return "Unknown display.";
                 panel.TogglePreferred(preferred);
+                return null;
+            case "air":
+                // A device reading the hand: what it is about to set shows here, on the computer being set.
+                Presence.ShowRemoteAir(Bool("off") == true ? null : Int("value"), Bool("sound") == true, Bool("set") == true,
+                    message.TryGetProperty("where", out var where) ? where.GetString() : null);
                 return null;
             case "volume":
                 if (Int("value") is not int level) return "Missing volume value.";

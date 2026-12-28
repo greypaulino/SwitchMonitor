@@ -105,6 +105,11 @@ internal object MyDevices {
 
     @Synchronized fun isMember(device: String) = certs[device]?.let { active(it) } == true
 
+    @Synchronized fun nameOf(device: String): String = certs[device]?.name?.ifBlank { null } ?: "Device"
+
+    /** This phone's own certificate, for a device that has not heard of it from a computer yet. */
+    @Synchronized fun ownCert(): JSONObject? = certs[deviceId]?.toJson()
+
     // ---- This phone's key ----
 
     private fun privateKey(): PrivateKey {

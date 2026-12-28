@@ -19,6 +19,14 @@ data class PcState(
     val linkOwner: String = "",
     /** The computer is a laptop (it has a battery). */
     val portable: Boolean = false,
+    /** The layout of the computer's monitors ("" on older versions). */
+    val screens: String = "",
+    /** The computer passes recordings between the devices of the group and can show its monitors (false on older versions). */
+    val relay: Boolean = false,
+    /** Its Presence settings (null on versions that cannot use a camera). */
+    val presenceDim: Boolean? = null,
+    val presenceLevel: Int = 10,
+    val presencePause: Boolean? = null,
     /** The program that plays media on the computer: is it silenced, is sound coming out, is it playing. Null on older versions. */
     val media: MediaState? = null,
     /** The group's chain (linked brightness) as this computer has it, and when it was switched (0 = never, or an older version). */
@@ -120,6 +128,11 @@ internal fun parseState(o: JSONObject): PcState = PcState(
     volume = o.optJSONObject("volume")?.let { Volume(it.optInt("percent"), it.optBoolean("muted")) },
     volumeFor = if (o.isNull("volumeFor")) null else o.optString("volumeFor").ifBlank { null },
     portable = o.optBoolean("portable"),
+    screens = o.optString("screens"),
+    relay = o.optBoolean("relay"),
+    presenceDim = o.optJSONObject("presence")?.optBoolean("dim"),
+    presencePause = o.optJSONObject("presence")?.takeIf { it.has("pause") }?.getBoolean("pause"),
+    presenceLevel = o.optJSONObject("presence")?.optInt("level", 10) ?: 10,
     media = o.optJSONObject("media")?.let { MediaState(it.optBoolean("muted"), it.optBoolean("audible"), it.optBoolean("playing")) },
 )
 

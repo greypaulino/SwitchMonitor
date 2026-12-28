@@ -13,7 +13,7 @@
     <AssemblyName>SwitchMonitor</AssemblyName>
     <RootNamespace>SwitchMonitor.App</RootNamespace>
     <ApplicationIcon>..\..\monitor-switch.ico</ApplicationIcon>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -32,10 +32,29 @@
     <Resource Include="..\..\monitor-switch.ico" Link="monitor-switch.ico" />
   </ItemGroup>
 
+  <!-- YOLOX-Nano (Apache 2.0, github.com/Megvii-BaseDetection/YOLOX 0.1.1rc0): the person detector of Presence. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Models\yolox_nano.onnx" LogicalName="yolox_nano.onnx" />
+    <!-- MediaPipe palm and hand models (Apache 2.0, github.com/opencv/opencv_zoo, 2023feb): Air brightness. -->
+    <EmbeddedResource Include="Models\palm_detection_mediapipe_2023feb.onnx" LogicalName="palm_detection.onnx" />
+    <EmbeddedResource Include="Models\handpose_estimation_mediapipe_2023feb.onnx" LogicalName="hand_points.onnx" />
+  </ItemGroup>
+
   <!-- Phosphor icons (MIT, see Fonts\PHOSPHOR-LICENSE.txt): the Fill and Duotone icon styles -->
   <ItemGroup>
     <Resource Include="Fonts\Phosphor-Fill.ttf" />
     <Resource Include="Fonts\Phosphor-Duotone.ttf" />
     <None Include="Fonts\PHOSPHOR-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+  </ItemGroup>
+
+  <!-- The package also brings the files to compile C++ against it: they do not go out with the program. -->
+  <Target Name="DropImportLibraries" AfterTargets="Publish">
+    <ItemGroup>
+      <ImportLibraries Include="$(PublishDir)*.lib" />
+    </ItemGroup>
+    <Delete Files="@(ImportLibraries)" />
+  </Target>
 </Project>

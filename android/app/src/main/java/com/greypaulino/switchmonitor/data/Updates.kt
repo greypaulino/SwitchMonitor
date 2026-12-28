@@ -310,14 +310,16 @@ object Updates {
 
     /** What was downloaded is this app, newer than the installed one, and signed by the same key (else Android would refuse it anyway). */
     @Suppress("DEPRECATION")
-    private fun checkPackage(context: Context, file: File, version: String) {
+    private fun checkPackage(context: Context, file: File, version: String?) {
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val archive = pm.getPackageArchiveInfo(file.path, flags) ?: run { file.delete(); throw IllegalStateException("The downloaded file is not an app package.") }
         if (archive.packageName != context.packageName) { file.delete(); throw IllegalStateException("The downloaded file is another app.") }
         val mine = pm.getPackageInfo(context.packageName, flags)
-        val newer = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode > mine.longVersionCode else archive.versionCode > mine.versionCode
-        if (!newer) { file.delete(); throw IllegalStateException("The downloaded file is not newer than the installed app.") }
+        val theirs = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        val installed = if (Build.VERSION.SDK_INT >= 28) mine.longVersionCode else mine.versionCode.toLong()
+        // A test build may carry the same version number as the installed one.
+        if (theirs < installed || (version != null && theirs == installed)) { file.delete(); throw IllegalStateException("The downloaded file is not newer than the installed app.") }
         if (Build.VERSION.SDK_INT >= 28) {
             val a = archive.signingInfo?.apkContentsSigners?.map { it.toByteArray().contentHashCode() }?.toSet()
             val b = mine.signingInfo?.apkContentsSigners?.map { it.toByteArray().contentHashCode() }?.toSet()
@@ -326,7 +328,7 @@ object Updates {
                 throw IllegalStateException("This update is signed with a different key than the installed app (a test build, perhaps): Android would refuse it. Uninstall the app once and install the published one.")
             }
         }
-        if (archive.versionName != null && parse(archive.versionName!!) != parse(version)) { file.delete(); throw IllegalStateException("The file's version does not match the release.") }
+        if (version != null && archive.versionName != null && parse(archive.versionName!!) != parse(version)) { file.delete(); throw IllegalStateException("The file's version does not match the release.") }
     }
 
     fun canInstall(context: Context): Boolean =
@@ -351,6 +353,57 @@ object Updates {
             Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
         )
+    }
+
+    // ---- A test version sent by a computer of the group ----
+
+    /** The test APK waiting for this phone's PIN, and who sent it. */
+    @Volatile var test: Pair<File, String>? = null
+        private set
+
+    fun offerTest(context: Context, file: File, from: String) {
+        try {
+            checkPackage(context, file, null)   // this app, the same key, not older
+        } catch (e: Exception) {
+            file.delete()
+            Remote.notice("The test version from $from was not accepted: ${e.message}")
+            return
+        }
+        test = file to from
+        val front = com.greypaulino.switchmonitor.MainActivity.current
+        if (front != null) front.runOnUiThread { front.askTestUpdate() }
+        else notifyTest(context, from)
+    }
+
+    fun installTest(context: Context) {
+        val file = test?.first ?: return
+        // Not allowed to install yet: the version is kept, and asked for again on coming back from Android's setting.
+        if (!canInstall(context)) { allowInstalls(context); return }
+        test = null
+        install(context, file)
+    }
+
+    fun dropTest() {
+        test?.first?.delete()
+        test = null
+    }
+
+    private fun notifyTest(context: Context, from: String) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_HIGH))
+        val open = PendingIntent.getActivity(
+            context, 5,
+            Intent(context, com.greypaulino.switchmonitor.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(context)
+        runCatching {
+            manager.notify(
+                47822,
+                builder.setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("Test version from $from")
+                    .setContentText("Tap to install it with this phone's PIN.").setContentIntent(open).setAutoCancel(true).build(),
+            )
+        }
     }
 
     // ---- Every day, in the background ----

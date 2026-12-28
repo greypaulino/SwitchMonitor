@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using SwitchMonitor.App.ViewModels;
+using SwitchMonitor.Core;
 using SwitchMonitor.Core.Diagnostics;
 using SwitchMonitor.Core.Remote;
 using SwitchMonitor.Core.Sharing;
@@ -810,6 +811,64 @@ public sealed class InputShareService : ObservableObject, IDisposable
     private readonly ManualResetEventSlim glideWake = new(false);
     private Thread? glideThread;
     private volatile bool glideStop;
+    private ShareBounds? pointScreen;   // the monitor the air mouse works on: the one the pointer was on when it started
+    private bool pointing;              // the phone says where the pointer goes (air mouse): no walking on to another computer
+
+    /// <summary>A recording of this computer's mouse begins: notes the place under its id and returns it.</summary>
+    public (int X, int Y) MarkStart(long id)
+    {
+        lock (phonePointer)
+        {
+            SyncPhonePointer();
+            Marks.Set(id, phoneX, phoneY);
+            return ((int)Math.Round(phoneX), (int)Math.Round(phoneY));
+        }
+    }
+
+    private SnapPointer? snap;
+    private AirPairing? pairing;   // the air mouse was just switched on: the pointer is not the hand's yet
+
+    private void SnapMove(int x, int y)
+    {
+        lock (phonePointer)
+        {
+            phoneX = x;
+            phoneY = y;
+            MoveTo(x, y, Screens());
+        }
+    }
+
+    private PointerMarks? marks;
+    private PointerMarks Marks => marks ??= new PointerMarks(Path.Combine(AppPaths.DataDirectory, "pointer-marks.json"));
+    private int pathRun;                // changed to drop the way being walked: the phone asked for something else
+
+    /// <summary>Walks to a place along a bent way, in <paramref name="ms"/>. Call with <see cref="phonePointer"/> held.</summary>
+    private void WalkPath(double x, double y, int ms)
+    {
+        pendX = pendY = 0;
+        int run = ++pathRun;
+        var path = PointerPath.Organic(phoneX, phoneY, x, y, Math.Clamp(ms, 200, 2000) / 8, Random.Shared);
+        new Thread(() =>
+        {
+            timeBeginPeriod(1);
+            try
+            {
+                foreach (var (px, py) in path)
+                {
+                    Thread.Sleep(8);
+                    lock (phonePointer)
+                    {
+                        if (run != pathRun) return;
+                        var screens = Screens();
+                        phoneX = Math.Clamp(px, screens.Left, screens.Right - 1);
+                        phoneY = Math.Clamp(py, screens.Top, screens.Bottom - 1);
+                        MoveTo((int)Math.Round(phoneX), (int)Math.Round(phoneY), screens);
+                    }
+                }
+            }
+            finally { timeEndPeriod(1); }
+        }) { IsBackground = true, Name = "PhonePath" }.Start();
+    }
 
     [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint ms);
     [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint ms);
@@ -819,6 +878,12 @@ public sealed class InputShareService : ObservableObject, IDisposable
     {
         GetCursorPos(out var at);
         if (Math.Abs(at.X - phoneX) > 2 || Math.Abs(at.Y - phoneY) > 2) { phoneX = at.X; phoneY = at.Y; }
+    }
+
+    private void StartGlide()
+    {
+        glideWake.Set();
+        if (glideThread is null) { glideThread = new Thread(GlideLoop) { IsBackground = true, Name = "PhonePointer", Priority = ThreadPriority.AboveNormal }; glideThread.Start(); }
     }
 
     /// <summary>Walks a share of what is pending (1.0 = all of it). Call with <see cref="phonePointer"/> held.</summary>
@@ -835,7 +900,7 @@ public sealed class InputShareService : ObservableObject, IDisposable
         MoveTo((int)Math.Round(phoneX), (int)Math.Round(phoneY), screens);
         // Shared mouse and keyboard is on: the phone's pointer, pushed against the right or left edge, continues on the other computer
         // exactly as a real mouse does (and the way back is the same).
-        if (hookThread is not null && !remote && !controlled && (sx != 0 || sy != 0))
+        if (!pointing && hookThread is not null && !remote && !controlled && (sx != 0 || sy != 0))
             lock (gate)
             {
                 int px = (int)Math.Round(phoneX), py = (int)Math.Round(phoneY);
@@ -875,6 +940,7 @@ public sealed class InputShareService : ObservableObject, IDisposable
     {
         string op = message.TryGetProperty("op", out var o) ? o.GetString() ?? "" : "";
         int Int(string name) => message.TryGetProperty(name, out var v) && v.TryGetInt32(out int n) ? n : 0;
+        long Id() => message.TryGetProperty("id", out var v) && v.TryGetInt64(out long n) ? n : 0;
         bool Flag(string name) => message.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
         if (remote)
         {
@@ -888,22 +954,108 @@ public sealed class InputShareService : ObservableObject, IDisposable
             }
             return;
         }
+        // The pointer waits in the middle until the circle is brought onto it: no click reaches anything meanwhile.
+        if (pairing?.Active == true && op is "btn" or "wheel") return;
         switch (op)
         {
+            case "pair":
+                lock (phonePointer)
+                {
+                    pathRun++;
+                    pendX = pendY = 0;
+                    snap?.Stop();
+                    SyncPhonePointer();
+                    var on = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)phoneX, (int)phoneY)).Bounds;
+                    pointScreen = new ShareBounds(on.Left, on.Top, on.Right, on.Bottom);
+                    pointing = true;
+                    pairing ??= new AirPairing();
+                    pairing.Start(on.Left + on.Width / 2, on.Top + on.Height / 2);
+                }
+                break;
             case "move":
+                pairing?.Stop();   // the finger takes the pointer
                 lock (phonePointer)
                 {
                     // The phone's steps arrive in bursts (its screen reports about 60 times a second, the network adds jitter):
                     // they pile up here and a fast beat (glide) walks the pointer through them, so it moves evenly.
+                    snap?.Stop();
+                    pathRun++;
                     if (pendX == 0 && pendY == 0) SyncPhonePointer();
+                    pointing = false;
                     pendX += Math.Clamp(Int("dx"), -2000, 2000);
                     pendY += Math.Clamp(Int("dy"), -2000, 2000);
-                    glideWake.Set();
-                    if (glideThread is null) { glideThread = new Thread(GlideLoop) { IsBackground = true, Name = "PhonePointer", Priority = ThreadPriority.AboveNormal }; glideThread.Start(); }
+                    StartGlide();
+                }
+                break;
+            case "at":
+                lock (phonePointer)
+                {
+                    // Air mouse: a place on the active monitor (0..65535 across and down), walked to with the same even steps.
+                    SyncPhonePointer();
+                    if (Flag("fresh") || pointScreen is null)
+                    {
+                        var on = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)phoneX, (int)phoneY)).Bounds;
+                        pointScreen = new ShareBounds(on.Left, on.Top, on.Right, on.Bottom);
+                    }
+                    var monitor = pointScreen.Value;
+                    pointing = true;
+                    double toX = monitor.Left + Math.Clamp(Int("x"), 0, 65535) / 65535.0 * (monitor.Width - 1);
+                    double toY = monitor.Top + Math.Clamp(Int("y"), 0, 65535) / 65535.0 * (monitor.Height - 1);
+                    pathRun++;
+                    if (pairing?.Active == true)
+                    {
+                        pairing.Aim(toX, toY, message.TryGetProperty("color", out var tint) && tint.ValueKind == JsonValueKind.String ? tint.GetString() : null);
+                        break;
+                    }
+                    if (Flag("snap"))
+                    {
+                        // The magnet decides where the pointer goes; no glide of its own.
+                        pendX = pendY = 0;
+                        snap ??= new SnapPointer(SnapMove);
+                        snap.Aim(toX, toY, message.TryGetProperty("color", out var paint) && paint.ValueKind == JsonValueKind.String ? paint.GetString() : null);
+                        break;
+                    }
+                    snap?.Stop();
+                    pendX = toX - phoneX;
+                    pendY = toY - phoneY;
+                    StartGlide();
+                }
+                break;
+            case "snapoff":
+                pairing?.Stop();
+                snap?.Stop();
+                break;
+            case "mark":
+                // The phone starts recording its mouse: this is where each replay of that recording begins.
+                lock (phonePointer) { SyncPhonePointer(); Marks.Set(Id(), phoneX, phoneY); }
+                break;
+            case "home":
+                // Back to where that recording began (a few pixels off), along a bent way.
+                lock (phonePointer)
+                {
+                    if (!Marks.TryGet(Id(), out var home)) break;
+                    SyncPhonePointer();
+                    pointing = false;
+                    WalkPath(home.X + Math.Clamp(Int("dx"), -50, 50), home.Y + Math.Clamp(Int("dy"), -50, 50), Int("ms"));
+                }
+                break;
+            case "to":
+                // A step of a recording made with this computer's mouse: a place counted from where it began.
+                lock (phonePointer)
+                {
+                    if (!Marks.TryGet(Id(), out var from)) break;
+                    pathRun++;
+                    SyncPhonePointer();
+                    var all = Screens();
+                    pointing = true;
+                    pendX = Math.Clamp(from.X + Int("dx"), all.Left, all.Right - 1) - phoneX;
+                    pendY = Math.Clamp(from.Y + Int("dy"), all.Top, all.Bottom - 1) - phoneY;
+                    StartGlide();
                 }
                 break;
             case "btn":
                 lock (phonePointer) { StepGlide(1.0); }   // the click lands where the finger stopped
+                snap?.Button(Flag("down"));
                 MouseButton(message.TryGetProperty("b", out var b) ? b.GetString() ?? "" : "", Flag("down"));
                 break;
             case "wheel":

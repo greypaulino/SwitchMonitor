@@ -1,5 +1,7 @@
 package com.greypaulino.switchmonitor.ui
 
+import com.greypaulino.switchmonitor.ui.theme.Corner
+import com.greypaulino.switchmonitor.ui.theme.TextSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -11,6 +13,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -93,39 +97,27 @@ fun RemoteScreen(ui: RemoteUi) {
     var countdown by remember { mutableIntStateOf(0) }
     LaunchedEffect(target) { Remote.requestApps() }
     LaunchedEffect(countdown) { if (countdown > 0) { delay(1000); countdown -= 1 } }
+    val rail = isRail()
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                Text("Remote", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Text)
-                Text(if (countdown > 0) "Turning $name off in $countdown s" else if (ui.liveGroup().size > 1) "Pick the computer to control" else name, fontSize = 13.sp, color = Muted)
-            }
+    Column(Modifier.fillMaxSize().padding(horizontal = if (rail) 24.dp else 16.dp, vertical = if (rail) 16.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ScreenHeader("Remote", if (countdown > 0) "Turning $name off in $countdown s" else "On $name") {
+            if (!rail) {
             if (countdown > 0) { Chip("Cancel") { Remote.power("cancel"); countdown = 0 }; Box(Modifier.size(8.dp)) }
             // Power: top right.
             Box(
                 Modifier.size(44.dp).clip(CircleShape).background(Raised).border(1.dp, Line, CircleShape).clickable(onClickLabel = "Turn off the computer") { confirmOff = true },
                 contentAlignment = Alignment.Center,
             ) { Icon(Glyphs.Power, "Turn off", Modifier.size(22.dp), tint = Text) }
+            }
         }
         // Only the computers that answer right now.
-        val live = ui.liveGroup()
-        if (live.size > 1) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (pc in live) Chip(pc.name, selected = pc.deviceId == target, icon = kindIcon(ui, pc.deviceId)) { Remote.aim(pc.deviceId) }
-            }
-        }
-
-        // The wheel in the middle of what is left of the screen; the track buttons under it.
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                ControlWheel { Remote.media(it) }
-            }
-        }
+        val live = ui.liveGroup().filter { it.deviceId !in ui.devices }
+        if (!rail && live.size > 1) DeviceBar(ui, live, target, Modifier.fillMaxWidth()) { Remote.aim(it) }
 
         // Previous, mute and next, only icons. Mute shows whether it is on: filled and crossed out while the sound is off, and the
         // speaker with waves (bright while sound comes out) when it is not.
         val media = ui.media[target]
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+        val transport: @Composable () -> Unit = {
             RoundKey(Glyphs.SkipBack, "Previous") { Remote.media("prev") }
             val muted = media?.muted == true
             Box(
@@ -141,7 +133,52 @@ fun RemoteScreen(ui: RemoteUi) {
             RoundKey(Glyphs.SkipForward, "Next") { Remote.media("next") }
         }
 
-        Favorites(ui, target)
+        if (rail) {
+            // A tablet: the wheel and its keys under it in the middle; the programs and the power on the right.
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    val wheel = minOf(maxHeight - 100.dp, maxWidth, 360.dp)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                        ControlWheel(wheel) { Remote.media(it) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) { transport() }
+                    }
+                }
+                Column(Modifier.width(380.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+                    Favorites(ui, target, grid = true)
+                    Panel {
+                        Text("Power", fontSize = TextSize.Body, fontWeight = FontWeight.SemiBold, color = Text)
+                        Text(if (countdown > 0) "Turning $name off in $countdown s." else "Turns $name off after a 10 s countdown.", Modifier.padding(top = 4.dp, bottom = 12.dp), fontSize = TextSize.Body, color = Muted)
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(Corner.Medium)).background(Raised).border(1.dp, Line, RoundedCornerShape(Corner.Medium))
+                                .clickable { if (countdown > 0) { Remote.power("cancel"); countdown = 0 } else confirmOff = true },
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        ) {
+                            Icon(Glyphs.Power, null, Modifier.size(20.dp), tint = Text)
+                            Text(if (countdown > 0) "Cancel" else "Turn off this computer", fontSize = TextSize.Body, color = Text)
+                        }
+                    }
+                }
+            }
+        } else if (isWide()) {
+            // Sideways: the wheel with its keys standing beside it, the programs on the right.
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    val wheel = minOf(maxHeight, maxWidth - 80.dp, 340.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ControlWheel(wheel) { Remote.media(it) }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) { transport() }
+                    }
+                }
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
+                    Favorites(ui, target, grid = true)
+                }
+            }
+        } else {
+            // The wheel in the middle of what is left of the screen; the track buttons under it.
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { ControlWheel(270.dp) { Remote.media(it) } }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) { transport() }
+            Favorites(ui, target, grid = false)
+        }
     }
 
     if (confirmOff) {
@@ -161,11 +198,11 @@ fun RemoteScreen(ui: RemoteUi) {
  * It acts on the program that is playing (a browser on YouTube, Spotify…), and on Windows itself when nothing is.
  */
 @Composable
-private fun ControlWheel(onKey: (String) -> Unit) {
+private fun ControlWheel(diameter: androidx.compose.ui.unit.Dp, onKey: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     Box(
         Modifier
-            .size(270.dp)
+            .size(diameter)
             .clip(CircleShape)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = { at ->
@@ -192,7 +229,7 @@ private fun ControlWheel(onKey: (String) -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(270.dp)) {
+        Canvas(Modifier.size(diameter)) {
             val centre = Offset(size.width / 2f, size.height / 2f)
             val r = size.minDimension / 2f
             val inner = r * 0.36f
@@ -208,25 +245,25 @@ private fun ControlWheel(onKey: (String) -> Unit) {
             drawCircle(Card, inner, centre)
             drawCircle(Line, inner, centre, style = Stroke(1.dp.toPx()))
         }
-        Text("+", Modifier.align(Alignment.TopCenter).padding(top = 26.dp), fontSize = 30.sp, color = Text)
-        Text("−", Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp), fontSize = 34.sp, color = Text)
-        Text("−10 s", Modifier.align(Alignment.CenterStart).padding(start = 18.dp), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Text)
-        Text("+10 s", Modifier.align(Alignment.CenterEnd).padding(end = 18.dp), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Text)
-        Text("▶ ❚❚", fontSize = 18.sp, color = Text, textAlign = TextAlign.Center)
+        Text("+", Modifier.align(Alignment.TopCenter).padding(top = 26.dp), fontSize = TextSize.Display, color = Text)
+        Text("−", Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp), fontSize = TextSize.Display, color = Text)
+        Text("−10 s", Modifier.align(Alignment.CenterStart).padding(start = 18.dp), fontSize = TextSize.Body, fontWeight = FontWeight.Medium, color = Text)
+        Text("+10 s", Modifier.align(Alignment.CenterEnd).padding(end = 18.dp), fontSize = TextSize.Body, fontWeight = FontWeight.Medium, color = Text)
+        Text("▶ ❚❚", fontSize = TextSize.Title, color = Text, textAlign = TextAlign.Center)
     }
 }
 
 /** The favorite programs as labels: icon and name; a tap opens, a long press closes or removes. A green dot says it is open. */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun Favorites(ui: RemoteUi, target: String) {
+private fun Favorites(ui: RemoteUi, target: String, grid: Boolean) {
     val favorites = ui.favorites[target].orEmpty()
     val offered = ui.apps[target]
     var picking by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf<AppItem?>(null) }
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Favorite apps", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Text)
+            Text("Favorite apps", Modifier.weight(1f), fontSize = TextSize.Body, fontWeight = FontWeight.SemiBold, color = Text)
             Box(
                 Modifier.size(40.dp).clip(CircleShape).background(Raised).border(1.dp, Line, CircleShape)
                     .clickable(onClickLabel = "Add a favorite program") { Remote.requestApps(); picking = true },
@@ -234,22 +271,28 @@ private fun Favorites(ui: RemoteUi, target: String) {
             ) { Icon(Glyphs.Plus, "Add a favorite program", Modifier.size(20.dp), tint = Text) }
         }
         if (offered != null && !offered.allowed) {
-            Text("Turn on \"Phone as remote\" in SwitchMonitor > Settings > Devices on that computer to open and close programs.", fontSize = 13.sp, color = Muted)
+            Text("Turn on \"Phone as remote\" in SwitchMonitor > Settings > Devices on that computer to open and close programs.", fontSize = TextSize.Body, color = Muted)
         } else if (favorites.isEmpty()) {
-            Text("No favorites yet. Add the programs you start most.", fontSize = 13.sp, color = Muted)
+            Text("No favorites yet. Add the programs you start most.", fontSize = TextSize.Body, color = Muted)
         } else {
             // A carousel: icons you drag sideways, the name under each.
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Sideways there is height and no width to drag across: all of them, in rows.
+            val carousel = rememberScrollState()
+            val shelf: @Composable (@Composable () -> Unit) -> Unit = { icons ->
+                if (grid) FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { icons() }
+                else Row(Modifier.fillMaxWidth().horizontalScroll(carousel).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { icons() }
+            }
+            shelf {
                 for (app in favorites) {
                     val running = offered?.items?.firstOrNull { it.id == app.id }?.running == true
                     Column(
-                        Modifier.width(78.dp).clip(RoundedCornerShape(14.dp))
+                        Modifier.width(78.dp).clip(RoundedCornerShape(Corner.Small))
                             .combinedClickable(onClick = { Remote.launch(app.id) }, onLongClick = { options = app })
                             .padding(vertical = 6.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
-                            Modifier.size(58.dp).clip(RoundedCornerShape(16.dp)).background(Raised).border(1.dp, Line, RoundedCornerShape(16.dp)),
+                            Modifier.size(58.dp).clip(RoundedCornerShape(Corner.Medium)).background(Raised).border(1.dp, Line, RoundedCornerShape(Corner.Medium)),
                             contentAlignment = Alignment.Center,
                         ) {
                             val icon = ui.icons["$target|${app.id}"]
@@ -257,11 +300,11 @@ private fun Favorites(ui: RemoteUi, target: String) {
                             else Icon(Glyphs.Monitor, null, Modifier.size(28.dp), tint = Muted)
                             if (running) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(8.dp).clip(CircleShape).background(Green))
                         }
-                        Text(app.name, Modifier.padding(top = 5.dp), fontSize = 12.sp, color = Text, maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
+                        Text(app.name, Modifier.padding(top = 5.dp), fontSize = TextSize.Small, color = Text, maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-            Text("Tap to open · hold to close or remove", Modifier.padding(top = 4.dp), fontSize = 12.sp, color = Muted)
+            Text("Tap to open · hold to close or remove", Modifier.padding(top = 4.dp), fontSize = TextSize.Small, color = Muted)
         }
     }
     options?.let { app ->
@@ -299,8 +342,8 @@ private fun AppPicker(apps: List<AppItem>, ui: RemoteUi, target: String, allowed
                     modifier = Modifier.fillMaxWidth(),
                 )
                 val shown = apps.filter { it.name.contains(query, ignoreCase = true) }
-                if (!allowed) Text("That computer has not allowed it: turn on \"Phone as remote\" there.", Modifier.padding(top = 12.dp), color = Muted, fontSize = 13.sp)
-                else if (apps.isEmpty()) Text("Asking the computer for its programs…", Modifier.padding(top = 12.dp), color = Muted, fontSize = 13.sp)
+                if (!allowed) Text("That computer has not allowed it: turn on \"Phone as remote\" there.", Modifier.padding(top = 12.dp), color = Muted, fontSize = TextSize.Body)
+                else if (apps.isEmpty()) Text("Asking the computer for its programs…", Modifier.padding(top = 12.dp), color = Muted, fontSize = TextSize.Body)
                 LazyColumn(Modifier.height(320.dp).padding(top = 8.dp)) {
                     items(shown, key = { it.id }) { app ->
                         val added = app.id in taken
@@ -308,7 +351,7 @@ private fun AppPicker(apps: List<AppItem>, ui: RemoteUi, target: String, allowed
                         val tint = androidx.compose.ui.graphics.Color.hsv((app.name.lowercase().hashCode() and 0x7fffffff) % 360f, 0.40f, if (added) 0.20f else 0.30f)
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                .clip(RoundedCornerShape(22.dp)).background(tint).border(1.dp, Line, RoundedCornerShape(22.dp))
+                                .clip(RoundedCornerShape(Corner.Large)).background(tint).border(1.dp, Line, RoundedCornerShape(Corner.Large))
                                 .clickable(enabled = !added) { Remote.addFavorite(app) }.padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -317,8 +360,8 @@ private fun AppPicker(apps: List<AppItem>, ui: RemoteUi, target: String, allowed
                                 if (icon != null) Image(icon.asImageBitmap(), null, Modifier.size(26.dp))
                                 else Icon(Glyphs.Monitor, null, Modifier.size(20.dp), tint = Muted)
                             }
-                            Text(app.name, Modifier.weight(1f).padding(start = 10.dp), color = if (added) Muted else Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (added) Text("Added", color = Muted, fontSize = 12.sp)
+                            Text(app.name, Modifier.weight(1f).padding(start = 10.dp), color = if (added) Muted else Text, fontSize = TextSize.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (added) Text("Added", color = Muted, fontSize = TextSize.Small)
                         }
                     }
                 }

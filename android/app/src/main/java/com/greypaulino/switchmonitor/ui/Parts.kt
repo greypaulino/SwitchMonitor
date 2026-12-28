@@ -1,5 +1,9 @@
 package com.greypaulino.switchmonitor.ui
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.heightIn
+import com.greypaulino.switchmonitor.ui.theme.Corner
+import com.greypaulino.switchmonitor.ui.theme.TextSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -48,9 +52,9 @@ fun Panel(modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(Corner.Large))
             .background(Card)
-            .border(1.dp, Line, RoundedCornerShape(22.dp))
+            .border(1.dp, Line, RoundedCornerShape(Corner.Large))
             .padding(padding),
         content = content,
     )
@@ -58,7 +62,7 @@ fun Panel(modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(
 
 @Composable
 fun PanelTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Text)
+    Text(text, modifier, fontSize = TextSize.Title, fontWeight = FontWeight.SemiBold, color = Text)
 }
 
 /**
@@ -130,5 +134,46 @@ fun Bone(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = Rounded
 fun SliderBone(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
         Bone(Modifier.fillMaxWidth().height(6.dp), RoundedCornerShape(3.dp))
+    }
+}
+
+/** Held sideways: the tabs go to a column on the right and the panels sit side by side. */
+@Composable
+internal fun isWide(): Boolean = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+
+/** A phone held sideways: little height, so everything is tighter. */
+@Composable
+internal fun isShort(): Boolean = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp && it.screenHeightDp < 500 }
+
+/** The top of every tab: its name, a line about it (with a status dot when it has one), something beside the name, and its buttons. */
+@Composable
+internal fun ScreenHeader(
+    title: String, subtitle: String? = null, dot: androidx.compose.ui.graphics.Color? = null,
+    modifier: Modifier = Modifier, beside: @Composable () -> Unit = {},
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
+) {
+    androidx.compose.foundation.layout.Row(
+        modifier.fillMaxWidth().padding(start = 4.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(title, fontSize = if (isRail()) TextSize.Display else TextSize.Large, fontWeight = FontWeight.SemiBold, color = Text, maxLines = 1)
+                beside()
+            }
+            if (subtitle != null) androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                if (dot != null) Box(Modifier.padding(end = 6.dp).size(8.dp).clip(CircleShape).background(dot))
+                Text(subtitle, fontSize = TextSize.Body, color = com.greypaulino.switchmonitor.ui.theme.Muted)
+            }
+        }
+        actions()
+    }
+}
+
+/** The computers and devices to choose from: the same row, in the same place, on every tab. */
+@Composable
+internal fun DeviceBar(ui: com.greypaulino.switchmonitor.data.RemoteUi, items: List<com.greypaulino.switchmonitor.data.Found>, selected: String?, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+    androidx.compose.foundation.layout.Row(modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (pc in items) Chip(pc.name, selected = pc.deviceId == selected, icon = kindIcon(ui, pc.deviceId)) { onPick(pc.deviceId) }
     }
 }

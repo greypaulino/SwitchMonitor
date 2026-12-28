@@ -18,11 +18,11 @@ import org.json.JSONObject
  * the screen is being shown on, only while that is happening. It reads nothing from the screen.
  */
 class MirrorControl : AccessibilityService() {
-    override fun onServiceConnected() { instance = this; on.value = true }
+    override fun onServiceConnected() { instance = this; on.value = true; runCatching { unrotate() } }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (MirrorService.active.value) checkPinSoon()
         // Only after the person tapped "turn on USB tethering": the Settings page in front is worked on, for a few seconds.
-        if (UsbTether.armedUntil != 0L && event?.packageName?.toString() == "com.android.settings") UsbTether.work(this)
+        if (UsbTether.armedUntil != 0L && UsbTether.isSettings(event?.packageName)) UsbTether.work(this)
     }
     override fun onInterrupt() { }
     override fun onUnbind(intent: android.content.Intent?): Boolean { android.util.Log.w("MirrorControl", "unbound"); instance = null; on.value = false; return super.onUnbind(intent) }
@@ -291,8 +291,8 @@ class MirrorControl : AccessibilityService() {
 
     private fun targetDevice() = MirrorService.targetDevice()
 
-    private var savedAuto = -1
-    private var savedTurn = -1
+    // Kept on disk: an update or a crash while the screen is turned must not leave the person's rotation setting changed.
+    private fun rotationKept() = getSharedPreferences("rotation", android.content.Context.MODE_PRIVATE)
 
     /** Turns the phone's screen on its side or upright, as the person asked on the computer. Needs the "change system settings" access, which only the person can give. */
     private fun rotate(landscape: Boolean) {
@@ -304,9 +304,11 @@ class MirrorControl : AccessibilityService() {
             return
         }
         val resolver = contentResolver
-        if (savedAuto < 0) {
-            savedAuto = android.provider.Settings.System.getInt(resolver, android.provider.Settings.System.ACCELEROMETER_ROTATION, 1)
-            savedTurn = android.provider.Settings.System.getInt(resolver, android.provider.Settings.System.USER_ROTATION, 0)
+        if (!rotationKept().contains("auto")) {
+            rotationKept().edit()
+                .putInt("auto", android.provider.Settings.System.getInt(resolver, android.provider.Settings.System.ACCELEROMETER_ROTATION, 0))
+                .putInt("turn", android.provider.Settings.System.getInt(resolver, android.provider.Settings.System.USER_ROTATION, 0))
+                .commit()
         }
         android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.ACCELEROMETER_ROTATION, 0)
         android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.USER_ROTATION, if (landscape) android.view.Surface.ROTATION_90 else android.view.Surface.ROTATION_0)
@@ -314,16 +316,115 @@ class MirrorControl : AccessibilityService() {
 
     /** The phone turns as it did before the computer turned it. */
     private fun unrotate() {
-        if (savedAuto < 0 || !android.provider.Settings.System.canWrite(this)) { savedAuto = -1; return }
-        android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.USER_ROTATION, savedTurn)
-        android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.ACCELEROMETER_ROTATION, savedAuto)
-        savedAuto = -1
+        val kept = rotationKept()
+        if (!kept.contains("auto") || !android.provider.Settings.System.canWrite(this)) return
+        android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.USER_ROTATION, kept.getInt("turn", 0))
+        android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.ACCELEROMETER_ROTATION, kept.getInt("auto", 0))
+        kept.edit().clear().commit()
     }
 
     private fun size(): Pair<Int, Int> {
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION") getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(metrics)
         return metrics.widthPixels to metrics.heightPixels
+    }
+
+    // ---- The mouse of another device: Android has no pointer of its own, so one is drawn and its clicks are touches ----
+
+    private var cursor: android.view.View? = null
+    private var cx = -1f
+    private var cy = -1f
+    private var pressedAt = 0L
+    private var pressX = 0f
+    private var pressY = 0f
+    private var wheelX = 0
+    private var wheelY = 0
+    private var shiftHeld = false
+    private var ctrlHeld = false
+    private val hideCursor = Runnable { cursor?.animate()?.alpha(0f)?.setDuration(300)?.start() }
+
+    private fun showCursor() {
+        val manager = getSystemService(android.view.WindowManager::class.java)
+        val side = (22 * resources.displayMetrics.density).toInt()
+        val place = android.view.WindowManager.LayoutParams(side, side, android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = android.view.Gravity.TOP or android.view.Gravity.LEFT; x = (cx - side / 2).toInt(); y = (cy - side / 2).toInt() }
+        if (Build.VERSION.SDK_INT >= 28) place.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        val shown = cursor
+        if (shown == null) {
+            val dot = android.view.View(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(0x667FC8FF)
+                    setStroke((2 * resources.displayMetrics.density).toInt(), 0xFF7FC8FF.toInt())
+                }
+            }
+            runCatching { manager.addView(dot, place); cursor = dot }
+        } else runCatching { shown.animate().cancel(); shown.alpha = 1f; manager.updateViewLayout(shown, place) }
+        main.removeCallbacks(hideCursor)
+        main.postDelayed(hideCursor, 2000)
+    }
+
+    private val wheel = object : Runnable {
+        override fun run() {
+            if (wheelX == 0 && wheelY == 0) return
+            if (android.os.SystemClock.elapsedRealtime() < busy) { main.postDelayed(this, 40); return }
+            val (w, h) = size()
+            // A notch (120) moves what is under the pointer about an eighth of the screen, the way a finger would.
+            val dx = (-wheelX / 120f * w / 8f).coerceIn(-w / 2f, w / 2f)
+            val dy = (wheelY / 120f * h / 8f).coerceIn(-h / 2f, h / 2f)
+            wheelX = 0; wheelY = 0
+            val fromX = cx.coerceIn(1f, w - 2f)
+            val fromY = cy.coerceIn(1f, h - 2f)
+            gesture(Path().apply { moveTo(fromX, fromY); lineTo((fromX + dx).coerceIn(1f, w - 2f), (fromY + dy).coerceIn(1f, h - 2f)) }, 220)
+        }
+    }
+
+    private fun point(m: JSONObject) {
+        val (w, h) = size()
+        if (cx < 0) { cx = w / 2f; cy = h / 2f }
+        when (m.optString("op")) {
+            "move" -> { cx += m.optInt("dx") * 1.6f; cy += m.optInt("dy") * 1.6f }
+            "at" -> { cx = m.optInt("x") / 65535f * w; cy = m.optInt("y") / 65535f * h }
+        }
+        cx = cx.coerceIn(0f, w - 1f)
+        cy = cy.coerceIn(0f, h - 1f)
+        when (m.optString("op")) {
+            "move", "at" -> showCursor()
+            "btn" -> {
+                showCursor()
+                val down = m.optBoolean("down")
+                when (m.optString("b")) {
+                    "right" -> if (down) performGlobalAction(GLOBAL_ACTION_BACK)
+                    "middle" -> if (down) performGlobalAction(GLOBAL_ACTION_HOME)
+                    else -> if (down) { pressedAt = android.os.SystemClock.elapsedRealtime(); pressX = cx; pressY = cy }
+                    else if (pressedAt != 0L) {
+                        val held = android.os.SystemClock.elapsedRealtime() - pressedAt
+                        pressedAt = 0
+                        val still = kotlin.math.hypot(cx - pressX, cy - pressY) < 24
+                        if (still) gesture(Path().apply { moveTo(pressX, pressY); lineTo(pressX + 1, pressY) }, if (held > 500) 700 else 40)
+                        else gesture(Path().apply { moveTo(pressX, pressY); lineTo(cx, cy) }, held.coerceIn(150, 1000))
+                    }
+                }
+            }
+            "wheel" -> {
+                if (m.optBoolean("h")) wheelX += m.optInt("d") else wheelY += m.optInt("d")
+                main.removeCallbacks(wheel)
+                main.postDelayed(wheel, 60)
+            }
+            "text" -> typeText(m.optString("s").take(200))
+            "key" -> {
+                val down = !m.optBoolean("up")
+                when (val vk = m.optInt("vk")) {
+                    16, 160, 161 -> shiftHeld = down
+                    17, 162, 163 -> ctrlHeld = down
+                    27 -> if (down) performGlobalAction(GLOBAL_ACTION_BACK)
+                    else -> if (down) mapOf(8 to "backspace", 13 to "enter", 46 to "delete", 37 to "left", 39 to "right", 36 to "home", 35 to "end")[vk]
+                        ?.let { editField(it, shiftHeld, ctrlHeld) }
+                }
+            }
+        }
     }
 
     private fun run(m: JSONObject) {
@@ -366,6 +467,8 @@ class MirrorControl : AccessibilityService() {
         /** The running service, whose standing lets it open Settings without the person tapping anything. */
         fun service(): Context? = instance
 
+
+
         /** Whether it is turned on in Android's Accessibility settings (read from the settings, not from whether it is running now). */
         fun allowed(context: Context): Boolean {
             val name = android.content.ComponentName(context, MirrorControl::class.java).flattenToString()
@@ -377,6 +480,7 @@ class MirrorControl : AccessibilityService() {
         fun handle(device: String, message: JSONObject) {
             val service = instance ?: return
             if (!MirrorService.active.value || !MirrorService.isTarget(device)) return
+            if (!MirrorService.control.value) return   // shown only to be watched
             if (message.optString("op") != "probe") {
                 service.drive()
                 // The screen went dark while being shown: the first click or key from the computer wakes it.
@@ -386,6 +490,12 @@ class MirrorControl : AccessibilityService() {
                 }
             }
             runCatching { service.run(message) }
+        }
+
+        /** The mouse and keyboard of another device of the group, on this screen. */
+        fun mouse(message: JSONObject) {
+            val service = instance ?: return
+            service.main.post { runCatching { service.point(message) } }
         }
 
         /** Locks the phone, as its power button would. */

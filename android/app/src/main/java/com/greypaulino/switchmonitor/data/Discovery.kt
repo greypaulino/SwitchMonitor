@@ -119,7 +119,7 @@ object Discovery {
     }
 
     /** 255.255.255.255 plus each Wi-Fi/Ethernet subnet's own broadcast address (some routers drop the first). */
-    private fun broadcastAddresses(): List<InetAddress> {
+    internal fun broadcastAddresses(): List<InetAddress> {
         val list = mutableListOf<InetAddress>(InetAddress.getByName("255.255.255.255"))
         try {
             for (nic in NetworkInterface.getNetworkInterfaces()) {

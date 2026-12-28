@@ -42,7 +42,7 @@ internal sealed class SendFilesWindow : PairWindow
         this.transfers = transfers;
         var panel = new StackPanel { Margin = new Thickness(26, 22, 26, 22), MinWidth = 340 };
         panel.Children.Add(Text("Send files to a device", 17, FontWeights.SemiBold));
-        panel.Children.Add(Text("Drop files on a device below, or click it to choose them. They are saved in its Downloads\\SwitchMonitor folder.", 13, FontWeights.Normal, Muted, new Thickness(0, 6, 0, 14)));
+        panel.Children.Add(Text("Drop files on a device below, or click it to choose them. They are saved in its Downloads\\SwitchMonitor folder. SwitchMonitor.exe (to a computer) or its .apk (to a phone) is offered there as a new version, confirmed with that device's PIN.", 13, FontWeights.Normal, Muted, new Thickness(0, 6, 0, 14)));
         panel.Children.Add(readyText);
         var targets = transfers.Targets();
         if (targets.Count == 0)

@@ -1083,7 +1083,9 @@ public sealed class PhoneMirror(RemoteServer server, Dispatcher dispatcher, ICor
         view.Screen.Width = width;
         view.Screen.Height = height;
         // Round corners like the phone's: a bit of the screen's width, the frame a little more.
-        double inner = Math.Min(width, height) * 0.09;
+        // A tablet's screen is nearly square and barely rounded: a phone's corners would cut a good part of it away.
+        bool tablet = Math.Max(width, height) / Math.Min(width, height) < 1.7;
+        double inner = Math.Min(width, height) * (tablet ? 0.025 : 0.09);
         view.Screen.Clip = new RectangleGeometry(new Rect(0, 0, width, height), inner, inner);
         view.Bezel.CornerRadius = new CornerRadius(inner + Bezel);
         double was = view.Window.Width, wasHigh = view.Window.Height;

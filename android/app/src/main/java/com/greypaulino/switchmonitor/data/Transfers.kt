@@ -33,6 +33,7 @@ object Transfers {
     private const val MAX_IMAGE = 100L * 1024 * 1024
     private const val MAX_FILE = 10L * 1024 * 1024 * 1024
     private const val MAX_TRANSFERS = 32
+    private const val MAX_UPDATE = 300L * 1024 * 1024
 
     private class Incoming(val purpose: String, val name: String) {
         var memory: ByteArrayOutputStream? = null
@@ -90,6 +91,28 @@ object Transfers {
                         incoming.remove(id)
                         Remote.notice("Received ${cleanName(t.name)}: it is in Downloads/SwitchMonitor.")
                         notifyReceived(context, cleanName(t.name))
+                    }
+                }
+                // A test version of this app, sent by a computer of the group: kept apart until this phone's PIN is given.
+                "update" -> {
+                    if (size > MAX_UPDATE) { drop(id); return }
+                    if (index == 0) {
+                        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                        val part = File(dir, "test.apk.part")
+                        t.file = part
+                        t.out = part.outputStream()
+                    }
+                    val out = t.out ?: return
+                    t.received += bytes.size
+                    if (t.received > MAX_UPDATE) { drop(id); return }
+                    out.write(bytes)
+                    if (index >= total - 1) {
+                        out.close()
+                        val part = t.file ?: return
+                        incoming.remove(id)
+                        val apk = File(part.parentFile, "test.apk")
+                        apk.delete()
+                        if (part.renameTo(apk)) Updates.offerTest(context, apk, m.optString("fromName").ifBlank { "A computer" })
                     }
                 }
                 else -> drop(id)

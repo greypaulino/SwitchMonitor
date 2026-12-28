@@ -23,8 +23,9 @@ object MirrorRequest {
     private const val ID = 4703
     private var pending: Triple<String, String, Long>? = null
 
-    fun ask(context: Context, device: String, name: String) {
+    fun ask(context: Context, device: String, name: String, control: Boolean = true) {
         if (MirrorService.active.value || device.isEmpty()) return
+        MirrorService.control.value = control
         val shown = name.ifEmpty { "A computer" }
         synchronized(this) { pending = Triple(device, shown, android.os.SystemClock.elapsedRealtime()) }
         Handler(Looper.getMainLooper()).post {

@@ -77,8 +77,6 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
 {
     private readonly ICoreLog log;
     private readonly InputHistory history;
-    private readonly Dictionary<string, InputReturnWatch> returnWatches = [];
-    private readonly DispatcherTimer returnTimer;
     private readonly BrightnessSteps brightnessSteps;
     private readonly DispatcherTimer statusTimer;
     private readonly DispatcherTimer resetTimer;
@@ -143,8 +141,6 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
         availabilityTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         availabilityTimer.Tick += (_, _) => WatchAvailability();
         availabilityTimer.Start();
-        returnTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        returnTimer.Tick += async (_, _) => await PollReturnWatchesAsync();
         Automation = AutomationStore.Load();
         Apps = new AppLinker(this, Automation, log);
         var placements = new AppPlacementStore();
@@ -719,7 +715,6 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
             foreach (var old in Monitors.Where(m => !m.IsRemote).ToArray()) { old.Dispose(); Monitors.Remove(old); }
             Raise(nameof(ShowsSearchSkeleton));
             Selected = null;
-            returnWatches.Clear();
 
             var devices = await Task.Run(() => DeviceSource?.Invoke() ?? MonitorEnumerator.Enumerate(CoreOptions.FromDataDirectory(), log: log));
             int place = 0;
@@ -1250,44 +1245,7 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
                        "(Intel driver limit, same as 1.x). Switch back from the other computer or with the monitor's joystick.", false);
             return;
         }
-        if (!recorded) return;
-        InputHistoryChanged?.Invoke();
-        if (monitor.Device.ResendsInputOnReturn)
-        {
-            returnWatches[monitor.Key] = new InputReturnWatch(origin!.Value, code, DateTime.UtcNow);
-            returnTimer.Start();
-        }
-        else returnWatches.Remove(monitor.Key);
-    }
-
-    /// <summary>LG menu correction: see <see cref="InputReturnWatch"/>.</summary>
-    private async Task PollReturnWatchesAsync()
-    {
-        if (polling) return;
-        polling = true;
-        try
-        {
-            foreach (var (key, watch) in returnWatches.ToArray())
-            {
-                var monitor = Monitors.FirstOrDefault(m => m.Key == key);
-                if (monitor is null) { returnWatches.Remove(key); continue; }
-                int? input = await Task.Run(() => monitor.Device.TryReadInputOnce());
-                if (input is int seen) monitor.MarkCurrentInput(seen);
-                switch (watch.Step(input, DateTime.UtcNow))
-                {
-                    case ReturnWatchStep.Resend:
-                        returnWatches.Remove(key);
-                        log.Write(LogLevel.Info, $"{monitor.Name}: back on {monitor.Device.DescribeInput(watch.Origin)}; sending it again to refresh the monitor menu.");
-                        await monitor.SwitchToAsync(watch.Origin, $"menu corrected ({monitor.Device.DescribeInput(watch.Origin)} sent again)");
-                        break;
-                    case ReturnWatchStep.Stop:
-                        returnWatches.Remove(key);
-                        break;
-                }
-            }
-            if (returnWatches.Count == 0) returnTimer.Stop();
-        }
-        finally { polling = false; }
+        if (recorded) InputHistoryChanged?.Invoke();
     }
 
     // ---- IInputCoordinator: shortcuts and Next input marks per input button ----
@@ -1356,7 +1314,6 @@ public sealed partial class MainViewModel : ObservableObject, IInputCoordinator
         Apps.Stop();
         Placer.Stop();
         foreach (var monitor in Monitors) monitor.SoftwareColor?.Release();
-        returnTimer.Stop();
         foreach (var monitor in Monitors) monitor.Dispose();
         Monitors.Clear();
     }

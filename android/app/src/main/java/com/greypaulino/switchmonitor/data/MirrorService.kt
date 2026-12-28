@@ -396,7 +396,7 @@ class MirrorService : Service() {
         val data = android.util.Base64.encodeToString(whole, android.util.Base64.NO_WRAP)
         if (sentId == ackedId) ackAt = now
         val message = JSONObject().put("type", "mirrorVideo").put("session", session).put("id", ++sentId).put("key", key)
-            .put("w", width).put("h", height).put("full", fullLong).put("control", MirrorControl.enabled).put("model", model).put("link", if (cableLink) "usb" else "wifi").put("data", data)
+            .put("w", width).put("h", height).put("full", fullLong).put("control", MirrorControl.enabled && control.value).put("model", model).put("link", if (cableLink) "usb" else "wifi").put("data", data)
         if (!Remote.sendToTarget(message, target)) { skipping = true; unsent++; askKey(); return }
         if (firstSentAt == 0L) firstSentAt = now
         counted++; bytes += whole.size
@@ -475,7 +475,7 @@ class MirrorService : Service() {
         // One message must stay well under the computer's limit, or it closes the whole connection.
         if (out.size() > 400_000) { quality = (quality - 10).coerceAtLeast(20); if (quality > 20) return; dirty = false; return }
         val data = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
-        val sent = Remote.sendToTarget(JSONObject().put("type", "mirrorFrame").put("session", session).put("id", ++number).put("control", MirrorControl.enabled).put("model", model).put("link", if (cableLink) "usb" else "wifi").put("data", data), target)
+        val sent = Remote.sendToTarget(JSONObject().put("type", "mirrorFrame").put("session", session).put("id", ++number).put("control", MirrorControl.enabled && control.value).put("model", model).put("link", if (cableLink) "usb" else "wifi").put("data", data), target)
         if (unansweredSince == 0L) unansweredSince = now
         sentAt = now
         waiting = number
@@ -597,6 +597,9 @@ class MirrorService : Service() {
         fun targetDevice() = target
 
         /** Whether [device] is the computer this screen is being shown on. */
+        /** Whether what this screen is shown on may touch it (false: only watch). It also says how another screen is asked for. */
+        val control = kotlinx.coroutines.flow.MutableStateFlow(true)
+
         fun isTarget(device: String) = target.isEmpty() || device == target
 
         /** The computer showed a picture, or played a piece of video. */

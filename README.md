@@ -1,6 +1,6 @@
 # SwitchMonitor
 
-SwitchMonitor 2 controls your monitors from Windows and from your phone: inputs, brightness, picture modes, color, volume and every other setting the monitor offers over DDC/CI, with profiles and keyboard shortcuts. It is open source under the [MIT License](LICENSE) and has no third-party runtime dependencies: only Windows and the display drivers already on the computer.
+SwitchMonitor 2 controls your monitors from Windows and from your phone: inputs, brightness, picture modes, color, volume and every other setting the monitor offers over DDC/CI, with profiles and keyboard shortcuts. It is open source under the [MIT License](LICENSE) and works offline. The camera features use a few open-source components, listed in [third-party notices](THIRD-PARTY.md).
 
 ## Download
 
@@ -22,14 +22,15 @@ Each file has its SHA-256 in the release notes. The builds are not code-signed y
 - **Apps:** drag a program to a display and it opens there (normal, maximized, half the screen or minimized).
 - **Phone:** the Android app (*My devices* controls, plus a *Mouse* tab), widgets and a Quick Settings tile control brightness, profiles, picture modes, inputs, the main display and the volume of the computer that owns the selected display, over the home Wi-Fi. A phone that is not in the group can still pair with one computer by code; afterwards the phone and the computer prove to each other who they are without sending the secret again.
 - **Phone screen on the computer:** see the phone in a window, with its sound, over Wi-Fi or the USB cable; touch and type on it (needs Android's Accessibility permission). Opening it asks for Windows Hello, and it ends when Windows is locked or nobody uses the computer for 15 minutes.
-- **Presence:** the computer can react to the phone coming or going, and *find my phone* makes it ring.
+- **Presence:** a camera (the computer's, or a phone's or tablet's) notices when you leave the desk and can dim the screens and pause what plays; *find my phone* makes a phone ring.
+- **Air gestures:** set brightness or volume by moving your hand in front of the camera.
 - **English and Spanish**, a welcome tour, and *Settings → About* with every feature and its switch in one place.
 
 The code lives in [`src/`](src/README.md) (Windows) and [`android/`](android/). Build with the .NET 10 SDK (`dotnet build src\SwitchMonitor.App`) and Android Studio.
 
 ## Privacy and security
 
-Everything stays on your computer and phone; the only internet access is the optional download of the shared monitor database from this repository. Phone access is off until you turn it on, answers only devices on private (home) networks, and accepts only paired phones. See the [privacy notice](PRIVACY.md).
+Everything stays on your computer and phone; the only internet access is to GitHub, to look for updates and to download the shared monitor database. Camera pictures are analyzed on the device and thrown away. Phone access is off until you turn it on, answers only devices on private (home) networks, and accepts only paired phones. See the [privacy notice](PRIVACY.md).
 
 ## Code signing policy
 

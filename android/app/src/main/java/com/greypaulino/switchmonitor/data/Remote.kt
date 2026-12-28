@@ -35,6 +35,21 @@ enum class Phase {
     Offline,
 }
 
+/**
+ * How the air mouse feels: how little turn covers the screen (to the sides and up/down), smoothing, the tremor ignored (degrees)
+ * and the tilt that means the middle of the screen (degrees above level).
+ */
+data class AirTune(
+    val side: Float = 1f, val up: Float = 1f, val smooth: Float = 0.5f, val still: Float = 0.2f,
+    val flipSide: Boolean = false, val flipUp: Boolean = false, val rest: Float = 0f,
+    /** The pointer holds on to buttons, fields and links ("snap"), instead of going just where the hand points. */
+    val snap: Boolean = false,
+    /** The colour of the circle and border in snap mode, "#RRGGBB". */
+    val color: String = SNAP_COLORS[0],
+)
+
+val SNAP_COLORS = listOf("#7FC8FF", "#4CD97B", "#FFD54A", "#FF9F45", "#FF7AB6", "#FFFFFF")
+
 data class RemoteUi(
     val phase: Phase = Phase.Choose,
     val host: String? = null,
@@ -68,20 +83,24 @@ data class RemoteUi(
     /** The mouse: pointer and scroll speed (1 = as is). */
     val pointerSpeed: Float = 1f,
     val scrollSpeed: Float = 1f,
+    val air: AirTune = AirTune(),
     /** Brightness moves together across the whole group (the chain / link button with several computers). */
     val chain: Boolean = false,
     /** What is copied on this phone is shared with the group, and theirs here (needs the switch on the computers too). */
     val clipboard: Boolean = false,
     /** The computers are told which access point this phone hears, and how strong (the Presence section). */
-    val presence: Boolean = false,
     /** The computers may set this device's screen brightness. */
     val screen: Boolean = false,
+    /** Others of the group may use the mouse on this device and ask to see its screen. */
+    val others: Boolean = false,
     /** The brightness sharing switches itself on while this device shows spacedesk of a computer. */
     val screenAuto: Boolean = false,
     /** The icons of the favorite programs, by "device id|program". */
     val icons: Map<String, android.graphics.Bitmap> = emptyMap(),
     /** The computers of the group that answer right now (device id → it is a laptop). The mouse and Remote tabs list only these. */
     val available: Map<String, Boolean> = emptyMap(),
+    /** Phones and tablets of the group sharing their brightness, reached directly (id to name). The mouse and Remote do not act on them. */
+    val devices: Map<String, String> = emptyMap(),
     /** What the program that plays media is doing on each computer (device id): silenced, audible, playing. */
     val media: Map<String, MediaState> = emptyMap(),
     /** How this phone connects: "none" (the start screen asks), "group" (My devices) or "computer" (one computer, by pairing code). */
@@ -96,7 +115,7 @@ data class RemoteUi(
     val joiningGroup: Boolean get() = mode == "group" && !inGroup
 
     /** The computers of the group that answer right now. */
-    fun liveGroup(): List<Found> = group.filter { it.deviceId in available }
+    fun liveGroup(): List<Found> = group.filter { it.deviceId in available } + devices.map { Found(it.value, "", Remote.DEFAULT_PORT, it.key) }
 }
 
 /**
@@ -145,6 +164,7 @@ object Remote {
         MyDevices.init(appContext)
         MirrorControl.ensure(appContext)
         watchCable()
+        Macro.init(appContext)
         // 0.1 kept one token for the current computer only.
         prefs.getString("token", null)?.let { old ->
             val host = prefs.getString("host", null)
@@ -153,12 +173,18 @@ object Remote {
         }
         val saved = loadFavorites()
         _ui.update {
-            it.copy(favorites = saved, pointerSpeed = prefs.getFloat("pointerSpeed", 1f), scrollSpeed = prefs.getFloat("scrollSpeed", 1f),
-                chain = prefs.getBoolean("chain", false), clipboard = prefs.getBoolean("clipboardShare", false), screen = prefs.getBoolean("screenShare", false), screenAuto = prefs.getBoolean("screenAuto", false), presence = prefs.getBoolean("presence", false), icons = loadIcons(saved))
+            it.copy(favorites = saved, air = loadAir(), pointerSpeed = prefs.getFloat("pointerSpeed", 1f), scrollSpeed = prefs.getFloat("scrollSpeed", 1f),
+                chain = prefs.getBoolean("chain", false), clipboard = prefs.getBoolean("clipboardShare", false), screen = prefs.getBoolean("screenShare", false), others = prefs.getBoolean("others", prefs.getBoolean("screenShare", false)), screenAuto = prefs.getBoolean("screenAuto", false), icons = loadIcons(saved))
         }
         val host = prefs.getString("host", null)
         // A known computer starts as Connecting, so the first frame is already the control screen (not the search).
         _ui.update { it.copy(phase = if (host != null) Phase.Connecting else it.phase, host = host, computer = prefs.getString("computer", null), paired = pairedList(), inGroup = MyDevices.inGroup(), groupName = MyDevices.groupName(), group = groupList(), mode = initialMode()) }
+        // Until now one switch did both: what it was stays for each, from here on apart.
+        prefs.edit().putBoolean("others", _ui.value.others).apply()
+        DirectScreens.dims = _ui.value.screen
+        if (_ui.value.screen || _ui.value.others) DirectScreens.listen(appContext, true)
+        DirectLink.received = ::directMessage
+        scope.launch { DirectScreens.screens.collect { rebuild() } }
         latest = prefs.getString("lastState", null)?.let { try { parseState(JSONObject(it)).let { s -> s.copy(displays = s.displays.filter { d -> !d.remote }) } } catch (_: Exception) { null } }
     }
 
@@ -245,17 +271,21 @@ object Remote {
 
     /** The app came to the front. */
     fun start() {
+        DirectScreens.watch(true)
         if (savedHost == null) {
             _ui.update { it.copy(phase = Phase.Choose) }
             if (_ui.value.found.isEmpty()) search()
         }
         hold("app")
         if (_ui.value.screen) watchScreen()
-        if (needsService()) SyncService.update(appContext, true)
+        if (needsService() || CameraWatch.wanted(appContext) || AirBrightness.wanted(appContext)) SyncService.update(appContext, true)
     }
 
     /** The app went to the background. */
-    fun stop() = release("app")
+    fun stop() {
+        DirectScreens.watch(false)
+        release("app")
+    }
 
     @Synchronized
     fun hold(who: String) {
@@ -266,14 +296,12 @@ object Remote {
         val host = savedHost
         if (host != null && socket == null) open(host, savedPort)
         startGroupLoop()
-        if (_ui.value.presence) startPresence()
     }
 
     @Synchronized
     fun release(who: String) {
         holders -= who
         if (holders.isNotEmpty()) return
-        stopPresence()
         wanted = false
         retry?.cancel()
         groupJob?.cancel(); groupJob = null
@@ -424,12 +452,16 @@ object Remote {
                 }
                 "screenUse" -> if (connected) screenUse(deviceId, m.optBoolean("used"))
                 "screenSet" -> if (connected) screenAsked(m.optInt("percent"))
+                "recorded" -> if (connected) Macro.recorded(m)
+                "macros" -> if (connected) Macro.shared(m)
+                "monitor" -> if (connected) ExternalMonitor.handle(deviceId, m)
                 "mirrorAck" -> if (connected) MirrorService.ack(deviceId, m.optLong("id"))
                 "mirrorStop" -> if (connected) MirrorService.stopFrom(deviceId)
                 "mirrorLink" -> if (connected && MirrorService.isTarget(deviceId)) switchLink(m.optString("to"))
                 "mirrorCodec" -> if (connected) MirrorService.useJpegFrom(deviceId)
                 "mirrorKey" -> if (connected) MirrorService.keyFrom(deviceId)
                 "mirrorInput" -> if (connected) MirrorControl.handle(deviceId, m)
+                "ringList" -> if (connected) ringListArrived(m)
                 "locate" -> if (connected) { if (m.optBoolean("on")) Locator.start(appContext, deviceId) else Locator.stop(false) }
                 "mirrorRequest" -> if (connected) MirrorRequest.ask(appContext, deviceId, MyDevices.computers().firstOrNull { it.deviceId == deviceId }?.name ?: m.optString("name"))
                 "apps" -> if (connected) appsArrived(deviceId, m)
@@ -594,16 +626,28 @@ object Remote {
         present = owners
     }
 
+    /** The screen of a phone or tablet, as a computer lists it. */
+    private fun Display.isDeviceScreen() = remote && id.startsWith("phone:")
+
     @Synchronized private fun rebuild() {
         val gateway = _ui.value.gateway
         val sources = mutableListOf<Pair<String, PcState>>()
         primaryState?.let { sources += gateway to it }
         for ((id, link) in links) link.state?.let { sources += id to it }
         val availableNow = sources.associate { (id, s) -> id to s.portable }
+        // The phones and tablets that share their brightness stand in the group like a computer with that one display.
+        val devices = if (_ui.value.groupMode) DirectScreens.screens.value else emptyList()
+        val deviceNames = devices.associate { it.id to it.name }
+        if (_ui.value.devices != deviceNames) _ui.update { it.copy(devices = deviceNames) }
+        for (screen in devices) sources += screen.id to PcState(screen.name, linked = false, canLink = false, displays = if (!screen.dim) emptyList() else listOf(
+            Display("screen", screen.name, isLaptop = false, on = true, ready = true, brightness = screen.percent, selected = false, main = false,
+                preferred = false, canBeMain = false, inputs = emptyList())), profiles = emptyList(), modes = null)
         val mediaNow = sources.mapNotNull { (id, s) -> s.media?.let { id to it } }.toMap()
-        if (_ui.value.available != availableNow || _ui.value.media != mediaNow) _ui.update {
-            // A computer that went away is no longer the one the mouse and Remote act on.
-            it.copy(available = availableNow, media = mediaNow, target = if (it.target.isEmpty() || it.target in availableNow) it.target else "")
+        if (_ui.value.available != availableNow || _ui.value.media != mediaNow) _ui.update { it.copy(available = availableNow, media = mediaNow) }
+        // A computer or device that went away is no longer the one the mouse and Remote act on; with only devices, one of them is.
+        _ui.update {
+            val kept = it.target.takeIf { t -> t in availableNow || t in deviceNames }.orEmpty()
+            it.copy(target = kept.ifEmpty { if (availableNow.isEmpty()) deviceNames.keys.firstOrNull().orEmpty() else "" })
         }
         noteArrivals(sources.map { it.first }.toSet())
         val now = System.currentTimeMillis()
@@ -626,11 +670,20 @@ object Remote {
             val bar = d.id.indexOf('|')
             if (bar > 5) seenAs.getOrPut(d.id.substring(5, bar) to d.id.substring(bar + 1)) { mutableSetOf() } += viewer
         }
-        val listed = (sources + ghosts.map { it to lastStates.getValue(it) }).sortedBy { it.second.computer.lowercase() }
-        for ((owner, state) in listed) for (d in state.displays.filter { !it.remote }) {
+        // Computers first: the display chosen at the start, with its modes and volume, is one of theirs.
+        val listed = (sources + ghosts.map { it to lastStates.getValue(it) })
+            .sortedWith(compareBy({ it.first in deviceNames }, { it.second.computer.lowercase() }))
+        // Screens of phones and tablets that share their brightness: a computer passes them on. Each device tells every
+        // computer, so one row each, from a computer that is there.
+        val screensNow = sources.flatMap { it.second.displays }.filter { it.isDeviceScreen() }.map { it.id }.toSet()
+        val screensShown = HashSet<String>()
+        for ((owner, state) in listed) for (d in state.displays.filter {
+            !it.remote || (it.isDeviceScreen() && it.id.removePrefix("phone:").removePrefix("eco-") != MyDevices.deviceId && it.id.removePrefix("phone:").removePrefix("eco-") !in deviceNames && !(owner in ghosts && it.id in screensNow) && screensShown.add(it.id))
+        }) {
             val id = if (several) "$owner|${d.id}" else d.id
             owners[id] = owner to d.id
-            val seenBy = (seenAs[owner to d.id] ?: emptySet<String>()) + owner
+            val seenBy = (seenAs[owner to d.id] ?: emptySet<String>()) + owner +
+                if (d.isDeviceScreen()) sources.filter { s -> s.second.displays.any { it.id == d.id } }.map { it.first } else emptyList()
             shown += if (owner in ghosts) {
                 val gone = now - (goneAt[owner] ?: 0L)
                 val grey = greyFor[owner] ?: LOST_GREY
@@ -691,6 +744,11 @@ object Remote {
 
     /** The message to the computer with this device id (the one connected through, or a link); false when it is not reachable. */
     private fun sendTo(owner: String, message: JSONObject): Boolean {
+        if (direct(owner)) return when (message.optString("type")) {
+            "brightness" -> { DirectScreens.set(owner, message.optInt("value")); true }
+            "select" -> true
+            else -> DirectLink.send(owner, message)
+        }
         val text = message.toString()
         if (owner.isEmpty() || owner == _ui.value.gateway) { send(message); return true }
         return links[owner]?.send(text) == true
@@ -730,8 +788,9 @@ object Remote {
 
     /** Sends now when connected, else connects, sends once paired-in, and lets the connection go 10 s later. */
     fun background(message: JSONObject) {
-        if (savedHost == null) return
         val shown = message.optString("display")
+        owners[shown]?.first?.let { if (direct(it)) { sendTo(it, message); return } }
+        if (savedHost == null) return
         if (shown.isNotEmpty()) {
             val (owner, key) = owners[shown] ?: ("" to shown)
             message.put("display", key)
@@ -956,6 +1015,7 @@ object Remote {
     /** Slider moves arrive many times a second; the latest value per display goes out every 70 ms. */
     fun brightness(display: String, value: Int) {
         pendingBrightness[display] = value.coerceIn(0, 100)
+        if (prefs.getString("lastBrightnessScreen", null) != display) prefs.edit().putString("lastBrightnessScreen", display).apply()
         if (brightnessJob?.isActive == true) return
         brightnessJob = scope.launch {
             while (pendingBrightness.isNotEmpty()) {
@@ -969,6 +1029,57 @@ object Remote {
                 delay(70)
             }
         }
+    }
+
+    /**
+     * A level given without a slider (Air brightness): it goes where the last slider move went, as a move of that slider would,
+     * so with the chain on every screen follows. What was set, to be said: null when there is no screen.
+     */
+    /** The displays a gesture would set now. */
+    fun gestureTargets(): Set<String> {
+        val screens = _ui.value.state?.displays.orEmpty().filter { it.on && it.ready && !it.away && !it.isDeviceScreen() }
+        val last = prefs.getString("lastBrightnessScreen", null)
+        val screen = screens.firstOrNull { it.id == last } ?: screens.firstOrNull { it.selected } ?: screens.firstOrNull() ?: return emptySet()
+        val chain = screens.size > 1 && (if (severalSources) _ui.value.chain else _ui.value.state?.linked == true)
+        return if (chain) screens.map { it.id }.toSet() else setOf(screen.id)
+    }
+
+    /** The level a gesture starts from: that of the display it would set. */
+    fun gestureLevel(): Int {
+        val ids = gestureTargets()
+        return _ui.value.state?.displays?.firstOrNull { it.id in ids }?.brightness ?: 50
+    }
+
+    /** The volume a gesture starts from. */
+    fun volumeLevel(): Int = _ui.value.state?.volume?.percent ?: 50
+    fun hasVolume(): Boolean = _ui.value.state?.volume != null
+
+    private var airSent = ""
+    private var airSentAt = 0L
+
+    /**
+     * What a gesture is about to set, or has set ([set], with [where]), shown by the computer it acts on: its island comes
+     * down there, not on this device. A null [value] takes it away.
+     */
+    fun air(value: Int?, sound: Boolean, set: Boolean = false, where: String = "") {
+        val owner = if (sound) selectedOwner() else owners[gestureTargets().firstOrNull() ?: ""]?.first ?: ""
+        val message = JSONObject().put("type", "air").put("sound", sound)
+        if (value == null) message.put("off", true) else message.put("value", value).put("set", set).put("where", where)
+        // Said when it changes, and now and then while it holds, so the island there does not leave.
+        val text = owner + message
+        val now = android.os.SystemClock.uptimeMillis()
+        if (text == airSent && now - airSentAt < 800) return
+        airSent = text; airSentAt = now
+        if (!direct(owner)) sendTo(owner, message)
+    }
+
+    fun brightnessFromGesture(value: Int): String? {
+        val screens = _ui.value.state?.displays.orEmpty().filter { it.on && it.ready && !it.away && !it.isDeviceScreen() }
+        val last = prefs.getString("lastBrightnessScreen", null)
+        val screen = screens.firstOrNull { it.id == last } ?: screens.firstOrNull { it.selected } ?: screens.firstOrNull() ?: return null
+        val chain = screens.size > 1 && (if (severalSources) _ui.value.chain else _ui.value.state?.linked == true)
+        brightness(screen.id, value)
+        return if (chain) "all screens" else screen.name
     }
 
     private var pendingVolume: Int? = null
@@ -1018,6 +1129,19 @@ object Remote {
 
     val pointerSpeed: Float get() = _ui.value.pointerSpeed
     val scrollSpeed: Float get() = _ui.value.scrollSpeed
+
+    val air: AirTune get() = _ui.value.air
+
+    fun setAir(tune: AirTune) {
+        prefs.edit().putFloat("aimSide", tune.side).putFloat("aimUp", tune.up).putFloat("aimSmooth", tune.smooth).putFloat("aimStill", tune.still)
+            .putFloat("aimLevel", tune.rest).putBoolean("aimFlipSide", tune.flipSide).putBoolean("aimFlipUp", tune.flipUp).putBoolean("aimSnap", tune.snap).putString("aimColor", tune.color).apply()
+        _ui.update { it.copy(air = tune) }
+    }
+
+    private fun loadAir() = AirTune().let { d ->
+        AirTune(prefs.getFloat("aimSide", d.side), prefs.getFloat("aimUp", d.up), prefs.getFloat("aimSmooth", d.smooth), prefs.getFloat("aimStill", d.still),
+            prefs.getBoolean("aimFlipSide", false), prefs.getBoolean("aimFlipUp", false), prefs.getFloat("aimLevel", d.rest), prefs.getBoolean("aimSnap", false), prefs.getString("aimColor", null) ?: d.color)
+    }
 
     fun setPointerSpeed(value: Float) {
         val v = value.coerceIn(0.4f, 3f)
@@ -1144,6 +1268,8 @@ object Remote {
         if (on) prefs.edit().putInt("screenMode", ScreenShare.mode(appContext)).apply()
         prefs.edit().putBoolean("screenShare", on).apply()
         _ui.update { it.copy(screen = on) }
+        DirectScreens.dims = on
+        DirectScreens.listen(appContext, on || _ui.value.others)
         if (on) watchScreen() else {
             ScreenShare.unwatch(appContext)
             ScreenShare.restore(appContext, prefs.getInt("screenMode", 1))
@@ -1152,70 +1278,15 @@ object Remote {
         SyncService.update(appContext, needsService())
     }
 
-    private fun needsService() = _ui.value.clipboard || _ui.value.screen || _ui.value.screenAuto || _ui.value.presence
-
-    // ---- Presence: what this phone hears of the home network, for the computers ----
-
-    private var presenceJob: Job? = null
-    private var presenceAwake: android.os.PowerManager.WakeLock? = null
-
-    /** The location permission is asked by the screen before this is turned on. */
-    fun setPresence(on: Boolean) {
-        prefs.edit().putBoolean("presence", on).apply()
-        _ui.update { it.copy(presence = on) }
-        if (on) startPresence() else {
-            stopPresence()
-            sendToAll(JSONObject().put("type", "presence").put("on", false).toString())
-        }
+    /** The switch for the mouse and the screen. */
+    fun setOthers(on: Boolean) {
+        prefs.edit().putBoolean("others", on).apply()
+        _ui.update { it.copy(others = on) }
+        DirectScreens.listen(appContext, on || _ui.value.screen)
         SyncService.update(appContext, needsService())
     }
 
-    private fun startPresence() {
-        if (presenceJob?.isActive == true) return
-        // The phone is read while it is carried around with the screen off.
-        presenceAwake = appContext.getSystemService(android.os.PowerManager::class.java)
-            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "SwitchMonitor:presence").apply { acquire() }
-        val wifi = appContext.getSystemService(android.net.wifi.WifiManager::class.java)
-        presenceJob = scope.launch {
-            // With the screen off Android stops measuring the connection, so the signal is read from network scans.
-            // Android allows an app four scans every two minutes.
-            var asked = 0L
-            var sent = 0L
-            var warned = false
-            while (true) {
-                if (android.os.SystemClock.elapsedRealtime() - asked >= 31_000) {
-                    asked = android.os.SystemClock.elapsedRealtime()
-                    @Suppress("DEPRECATION") runCatching { wifi.startScan() }
-                }
-                delay(5000)
-                runCatching {
-                    @Suppress("DEPRECATION") val info = wifi.connectionInfo
-                    val home = info?.bssid
-                    if (home == null || home == "02:00:00:00:00:00") {
-                        if (!warned) show("Presence needs Location turned on and allowed for SwitchMonitor.")
-                        warned = true
-                        return@runCatching
-                    }
-                    val name = info.ssid.trim('"')
-                    val now = android.os.SystemClock.elapsedRealtimeNanos() / 1000
-                    // Only the access points of the network the phone is on.
-                    @Suppress("DEPRECATION") val heard = wifi.scanResults.filter { (it.BSSID == home || it.SSID == name) && now - it.timestamp < 45_000_000 }
-                    val newest = heard.maxOfOrNull { it.timestamp } ?: return@runCatching
-                    if (newest - sent < 10_000_000) return@runCatching
-                    sent = newest
-                    val aps = JSONObject()
-                    for (ap in heard) aps.put(ap.BSSID, ap.level)
-                    sendToAll(JSONObject().put("type", "presence").put("on", true).put("aps", aps).toString())
-                }
-            }
-        }
-    }
-
-    private fun stopPresence() {
-        presenceJob?.cancel(); presenceJob = null
-        presenceAwake?.let { if (it.isHeld) it.release() }
-        presenceAwake = null
-    }
+    private fun needsService() = CameraWatch.on.value || AirBrightness.on.value || Macro.armed || _ui.value.clipboard || _ui.value.others || _ui.value.screen || _ui.value.screenAuto
 
     private fun sendToAll(text: String) {
         if (verified) socket?.send(text)
@@ -1331,6 +1402,7 @@ object Remote {
     fun queuedBytes(device: String = ""): Long {
         val ui = _ui.value
         val target = device.ifEmpty { ui.target.ifEmpty { ui.gateway } }
+        if (direct(target)) return DirectLink.queuedBytes(target)
         return (if (target.isEmpty() || target == ui.gateway) socket?.queueSize() else links[target]?.socket?.queueSize()) ?: 0L
     }
 
@@ -1346,16 +1418,117 @@ object Remote {
     // ---- The phone as the computer's mouse and keyboard (dropped, never queued, when not connected) ----
 
     private fun sendInput(op: JSONObject) {
+        Macro.heard(op)
+        sendRecorded(op, _ui.value.target)
+    }
+
+    /** The computer the mouse acts on, as recordings know it: its id, or its name when it has none. */
+    fun aimedComputer(ui: RemoteUi = _ui.value): String = ui.target.ifEmpty { ui.gateway }.ifEmpty { ui.computer?.let { "name:$it" } ?: "" }
+
+    /** The monitor layout of a computer of [aimedComputer], "" when not known. */
+    fun screensOf(computer: String): String =
+        (if (computer == _ui.value.gateway || computer.startsWith("name:")) primaryState else links[computer]?.state)?.screens ?: ""
+
+    private fun stateOf(computer: String) =
+        if (computer == _ui.value.gateway || computer.startsWith("name:")) primaryState else links[computer]?.state
+
+    /** An older SwitchMonitor there: it does not know recordings shared by the group, nor showing its monitors. */
+    fun outdated(computer: String): Boolean = stateOf(computer)?.let { !it.relay } == true
+
+    /** Another device with the app, as a computer sees it connected: the Locator can make it ring. */
+    data class Ringable(val id: String, val name: String, val ringing: Boolean)
+
+    private val _ringable = kotlinx.coroutines.flow.MutableStateFlow<List<Ringable>>(emptyList())
+    val ringable: kotlinx.coroutines.flow.StateFlow<List<Ringable>> = _ringable
+
+    private fun ringListArrived(m: JSONObject) {
+        val list = m.optJSONArray("devices") ?: return
+        _ringable.value = (0 until list.length()).map { list.getJSONObject(it) }.map { Ringable(it.optString("id"), it.optString("name"), it.optBoolean("ringing")) }
+    }
+
+    /** A computer's Presence settings as it last said them, or null when it cannot use a camera (or is not connected). */
+    fun presenceSettings(computer: String): Triple<Boolean, Int, Boolean?>? = stateOf(computer)?.let { s -> s.presenceDim?.let { Triple(it, s.presenceLevel, s.presencePause) } }
+
+    /** To every computer of the group connected. */
+    fun tellAll(message: String) = sendToAll(message)
+
+    /** A computer that can pass a message to the other devices: [preferred] if it can, else another one connected; null when none can. */
+    fun relay(preferred: String): String? {
+        val able = (listOf(_ui.value.gateway) + links.keys).filter { it.isNotEmpty() && stateOf(it)?.relay == true }
+        val chosen = if (preferred in able) preferred else able.minOrNull() ?: return null
+        return if (chosen == _ui.value.gateway) "" else chosen
+    }
+
+    /** Input for one computer ([target], empty = the one connected); false when it could not be sent. */
+    fun sendRecorded(op: JSONObject, target: String): Boolean {
         val s = socket
         val ui = _ui.value
-        if (ui.target.isNotEmpty() && ui.target != ui.gateway) {
+        if (direct(target)) return DirectLink.send(target, op.put("type", "input"))
+        if (target.isNotEmpty() && target != ui.gateway) {
             // Another computer of the group: straight to it when linked, else the one connected passes it on.
-            val link = links[ui.target]
-            if (link?.connected == true) { link.send(op.put("type", "input").toString()); return }
-            op.put("target", ui.target)
+            val link = links[target]
+            if (link?.connected == true) return link.send(op.put("type", "input").toString())
+            op.put("target", target)
         }
-        if (s != null && ui.phase == Phase.Connected) s.send(op.put("type", "input").toString())
+        return s != null && ui.phase == Phase.Connected && s.send(op.put("type", "input").toString())
     }
+
+    /** A message for one computer over its own connection, never passed on by another; false when there is none. */
+    fun tellComputer(message: JSONObject, target: String): Boolean {
+        val ui = _ui.value
+        if (direct(target)) return DirectLink.send(target, message)
+        if (target.isNotEmpty() && target != ui.gateway) return links[target]?.takeIf { it.connected }?.send(message.toString()) == true
+        return socket?.takeIf { ui.phase == Phase.Connected }?.send(message.toString()) == true
+    }
+
+    private var inputRefused = 0L
+
+    /** Whether [id] is a phone or tablet reached without a computer. */
+    private fun direct(id: String) = id.isNotEmpty() && (id in _ui.value.devices || DirectLink.has(id))
+
+    /** What another device says over its own connection: what a computer would have said, and what a device is asked for. */
+    private fun directMessage(from: String, m: JSONObject) {
+        val name = MyDevices.nameOf(from)
+        // What acts on this device is only for those it lets in.
+        val mine = _ui.value.others
+        when (m.optString("type")) {
+            "mirrorAck" -> MirrorService.ack(from, m.optLong("id"))
+            "mirrorStop" -> MirrorService.stopFrom(from)
+            "mirrorCodec" -> MirrorService.useJpegFrom(from)
+            "mirrorKey" -> MirrorService.keyFrom(from)
+            "mirrorInput" -> MirrorControl.handle(from, m)
+            "drive" -> if (mine) ExternalMonitor.driven(appContext, from, m)
+            "input" -> if (mine && MirrorControl.enabled) MirrorControl.mouse(m) else {
+                // Said on the device that holds the mouse, not too often: why nothing moves here.
+                val now = System.currentTimeMillis()
+                if (now - inputRefused > 5000) {
+                    inputRefused = now
+                    DirectLink.send(from, JSONObject().put("type", "note").put("text",
+                        if (!mine) "Turn on \"Others control this device\" on that device."
+                        else "To use the mouse there, turn on SwitchMonitor in that device's Accessibility settings."))
+                }
+            }
+            "monitor" -> when (m.optString("op")) {
+                "list" -> if (mine) {
+                    val (w, h) = ScreenShare.size(appContext)
+                    DirectLink.send(from, JSONObject().put("type", "monitor").put("op", "screens").put("screens", org.json.JSONArray()
+                        .put(JSONObject().put("id", "screen").put("name", deviceName()).put("number", 1).put("w", w).put("h", h).put("main", true))))
+                }
+                "start" -> if (mine) MirrorRequest.ask(appContext, from, name, m.optBoolean("control", true))
+                "stop" -> MirrorService.stopFrom(from)
+                "screens" -> ExternalMonitor.handle(from, m)
+            }
+            // Pictures only: the video is for computers.
+            "mirrorVideo" -> DirectLink.send(from, JSONObject().put("type", "mirrorCodec"))
+            "mirrorFrame" -> ExternalMonitor.deviceFrame(appContext, from, name, m)
+            "mirror" -> if (!m.optBoolean("on")) ExternalMonitor.deviceStopped(from)
+            "clip" -> clipboardArrived(m.optString("text"))
+            "note", "mirrorNote" -> show(m.optString("text"))
+        }
+    }
+
+    /** The background service follows what needs it. */
+    fun refreshService() = SyncService.update(appContext, needsService())
 
     /** The computer of the group the touchpad and keyboard act on. */
     fun aim(deviceId: String) = _ui.update { it.copy(target = deviceId) }
@@ -1385,6 +1558,19 @@ object Remote {
             } finally { pumping = false }
         }
     }
+
+    /**
+     * The air mouse: the pointer goes to this place of the active monitor (0..1 across and down). [fresh] makes the monitor the
+     * pointer is on the active one.
+     */
+    fun pointerAt(x: Float, y: Float, fresh: Boolean) =
+        sendInput(JSONObject().put("op", "at").put("x", (x * 65535).toInt()).put("y", (y * 65535).toInt()).put("fresh", fresh).put("snap", air.snap).put("color", air.color))
+
+    /** The air mouse was switched on: the computer waits for its circle to be brought onto the pointer. */
+    fun pairAir() = sendInput(JSONObject().put("op", "pair"))
+
+    /** The air mouse was put away: the computer's ordinary pointer comes back. */
+    fun snapOff() = sendInput(JSONObject().put("op", "snapoff"))
 
     // A click or key never overtakes the moves before it.
     fun button(name: String, down: Boolean) { flushMoves(); sendInput(JSONObject().put("op", "btn").put("b", name).put("down", down)) }
@@ -1443,6 +1629,9 @@ object Remote {
             val m = try { JSONObject(text) } catch (_: Exception) { return }
             if (!secure.keyed && m.optString("type") != "challenge" && m.optString("type") != "reveal") return   // before the keys only the challenge is believed
             when (m.optString("type")) {
+                "recorded" -> if (verified) Macro.recorded(m)
+                "macros" -> if (verified) Macro.shared(m)
+                "monitor" -> if (verified) ExternalMonitor.handle(_ui.value.gateway, m)
                 "challenge" -> if (!secure.keyed) secure.start(m)?.let { show(it); secure.close(1000, null) }
                 "reveal" -> {
                     if (secure.keyed) return
@@ -1477,6 +1666,7 @@ object Remote {
                 "mirrorCodec" -> if (verified) MirrorService.useJpegFrom(_ui.value.gateway)
                 "mirrorKey" -> if (verified) MirrorService.keyFrom(_ui.value.gateway)
                 "mirrorInput" -> if (verified) MirrorControl.handle(_ui.value.gateway, m)
+                "ringList" -> if (verified) ringListArrived(m)
                 "locate" -> if (verified) { if (m.optBoolean("on")) Locator.start(appContext, _ui.value.gateway) else Locator.stop(false) }
                 "mirrorRequest" -> if (verified) MirrorRequest.ask(appContext, _ui.value.gateway, MyDevices.computers().firstOrNull { it.deviceId == _ui.value.gateway }?.name ?: m.optString("name"))
                 "apps" -> if (verified) appsArrived(_ui.value.gateway, m)

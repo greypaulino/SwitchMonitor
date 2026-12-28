@@ -31,6 +31,9 @@ object UsbTether {
 
     private var wanted = true   // whether the switch is to be left on or off
 
+    /** The Settings apps that carry the tethering page: Android's own and the one some makers split out. */
+    fun isSettings(app: CharSequence?) = app?.toString().let { it == "com.android.settings" || it == "com.oplus.wirelesssettings" }
+
     /** (plugged into something, USB tethering on) as Android last said it. */
     fun state(context: Context): Pair<Boolean, Boolean> {
         val last = context.registerReceiver(null, IntentFilter("android.hardware.usb.action.USB_STATE"))
@@ -69,11 +72,13 @@ object UsbTether {
         if (armedUntil == 0L) return
         if (SystemClock.elapsedRealtime() > armedUntil) { armedUntil = 0; return }
         val root = service.rootInActiveWindow ?: return
-        if (root.packageName?.toString() != "com.android.settings") return
+        if (!isSettings(root.packageName)) return
         val row = find(root) ?: run { scroll(root); return }   // some phones have the row further down the page
         val toggle = switchOf(row) ?: return
         armedUntil = 0
-        if (toggle.isChecked != wanted) {
+        // Some makers' switch does not say whether it is on; Android's USB state does.
+        val on = if (toggle.isCheckable) toggle.isChecked else state(service).second
+        if (on != wanted) {
             val target = if (toggle.isClickable) toggle else generateSequence(toggle.parent) { it.parent }.take(4).firstOrNull { it.isClickable } ?: toggle
             target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
@@ -82,7 +87,7 @@ object UsbTether {
         var presses = 0
         val back = object : Runnable {
             override fun run() {
-                val inSettings = service.rootInActiveWindow?.packageName?.toString() == "com.android.settings"
+                val inSettings = isSettings(service.rootInActiveWindow?.packageName)
                 if (!inSettings || presses >= 5) return
                 presses++
                 service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
@@ -112,6 +117,8 @@ object UsbTether {
         repeat(5) {
             level ?: return null
             check(level)?.let { return it }
+            // Never above the row itself: the next switch up is another row's (Bluetooth tethering).
+            if (level!!.isClickable) return null
             level = level.parent
         }
         return null
@@ -119,7 +126,7 @@ object UsbTether {
 
     private fun check(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         node ?: return null
-        if (node.isCheckable) return node
+        if (node.isCheckable || node.className?.endsWith("Switch") == true) return node
         for (i in 0 until node.childCount) check(node.getChild(i))?.let { return it }
         return null
     }

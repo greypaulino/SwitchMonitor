@@ -11,9 +11,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Presence, only when the person turns it on: Android tells which access point is used only with location. -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Presence with the camera, only when the person turns it on: a few pictures now and then, looked at here and thrown away. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- The person detector needs Android 9; older ones look for a face instead (checked in the code). -->
+    <uses-sdk tools:overrideLibrary="com.google.mediapipe.tasks.vision, com.google.mediapipe.tasks.core, com.google.ai.edge.litert, com.google.ai.edge.litert.gpu, com.google.ai.edge.litert.impl, com.google.ai.edge.litert.api" />
     <!-- "Show this screen on a computer": Android asks the person every time. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Optional: only if the person grants it once with adb; then "Let the computer touch it" can turn its own service on again. -->
@@ -110,7 +113,7 @@
         </receiver>
 
         <!-- Keeps the phone in the group while the app is in the background (Shared clipboard on). -->
-        <service android:name=".data.SyncService" android:exported="false" android:foregroundServiceType="specialUse|location">
+        <service android:name=".data.SyncService" android:exported="false" android:foregroundServiceType="specialUse|camera">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the connection to the user's own computers open so copied text, files and screen brightness changes arrive" />
         </service>
 
@@ -131,6 +134,10 @@
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
             <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
+        </service>
+        <!-- The hand-detection library brings Google's statistics sender: without a backend, nothing is sent. -->
+        <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" android:exported="false">
+            <meta-data android:name="backend:com.google.android.datatransport.cct.CctBackendFactory" tools:node="remove" />
         </service>
     </application>
 

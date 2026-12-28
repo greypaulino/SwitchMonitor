@@ -10,3 +10,4 @@
 **/obj/
 /wpf/dist/
 
+android/.kotlin/

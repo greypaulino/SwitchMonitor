@@ -1,5 +1,7 @@
 package com.greypaulino.switchmonitor.ui
 
+import com.greypaulino.switchmonitor.ui.theme.Corner
+import com.greypaulino.switchmonitor.ui.theme.TextSize
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.MutableTransitionState
@@ -102,17 +104,23 @@ fun ControlScreen(ui: RemoteUi, state: PcState?, live: Boolean = true) {
     // Picking a computer shows only what is its own; left alone for a while, the whole group comes back.
     var picked by remember { mutableStateOf<String?>(null) }
     val touched = remember { LongArray(1) }
-    val filter = picked?.takeIf { ui.groupMode && it in ui.available }
-    LaunchedEffect(picked) {
+    val filter = picked?.takeIf { ui.groupMode && (it in ui.available || it in ui.devices) }
+    // A phone or tablet (or only those are there): its brightness, without what belongs to a computer.
+    val onlyDevices = ui.available.isEmpty() && ui.devices.isNotEmpty()
+    val deviceView = onlyDevices || filter in ui.devices
+    val focused = focusedDisplay.value
+    LaunchedEffect(picked, focused) {
         touched[0] = android.os.SystemClock.elapsedRealtime()
-        while (picked != null) {
+        while (picked != null || focusedDisplay.value != null) {
             delay(200)
-            if (android.os.SystemClock.elapsedRealtime() - touched[0] > FILTER_IDLE) picked = null
+            val idle = android.os.SystemClock.elapsedRealtime() - touched[0]
+            if (idle > FILTER_IDLE) picked = null
+            if (idle > FOCUS_IDLE) focusedDisplay.value = null
         }
     }
     // Filtered: what that computer sees. The picture modes wait for a display of its own, or one touched here.
     // The main-display button belongs to one computer: in the view of all of them it says nothing, so it is not there.
-    val everyone = ui.groupMode && ui.available.size > 1
+    val everyone = ui.groupMode && ui.available.size + ui.devices.size > 1
     val shownState = if (state == null) null else if (filter == null) {
         if (!everyone) state else state.copy(displays = state.displays.map { it.copy(main = false, canBeMain = false) })
     } else {
@@ -121,39 +129,59 @@ fun ControlScreen(ui: RemoteUi, state: PcState?, live: Boolean = true) {
         // That computer's own displays on top, the other computers' below.
         state.copy(displays = state.displays.filter { filter in it.seenBy }.sortedBy { it.owner != filter }.map { d ->
             // Another computer's display: this one cannot make it its main display.
-            if (d.owner == filter) d else d.copy(remoteOf = ui.group.firstOrNull { it.deviceId == d.owner }?.name ?: "another computer", main = false, canBeMain = false)
+            if (d.owner == filter || d.key.startsWith("phone:")) d else d.copy(remoteOf = ui.group.firstOrNull { it.deviceId == d.owner }?.name ?: "another computer", main = false, canBeMain = false)
         }, modes = state.modes.takeIf { modesFit })
     }
-    Column(
-        Modifier.fillMaxSize().background(Ground).safeDrawingPadding().pointerInput(Unit) {
-            awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); touched[0] = android.os.SystemClock.elapsedRealtime() } }
-        },
-    ) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+    // A monitor of a computer is being shown: it has the whole screen to itself.
+    if (com.greypaulino.switchmonitor.data.ExternalMonitor.state.collectAsState().value.viewing) { MonitorView(); return }
+    val wide = isWide()
+    val rail = isRail()
+    val content: @Composable (Modifier) -> Unit = { area ->
+        Box(area) {
             if (controlTab == 0) {
                 Column(
                     Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         // A tap on nothing in particular (no button or slider takes it) goes back to every computer.
-                        .pointerInput(Unit) { detectTapGestures { picked = null } }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .pointerInput(Unit) { detectTapGestures { picked = null; focusedDisplay.value = null } }
+                        .padding(horizontal = if (rail) 24.dp else 16.dp, vertical = if (rail) 16.dp else 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Header(title, if (ui.groupMode) null else ui.host, ui.phase, ui)
-                    if (ui.groupMode && ui.available.isNotEmpty()) DeviceFilter(ui, filter) { id ->
+                    if (rail) {
+                        val screens = state?.displays?.count { it.on && (filter == null || filter in it.seenBy) } ?: 0
+                        val of = if (filter == null) "All devices" else ui.liveGroup().firstOrNull { it.deviceId == filter }?.name ?: ""
+                        ScreenHeader("Controls", "$of · " + if (screens == 1) "1 screen" else "$screens screens")
+                    } else Header(title, ui)
+                    if (!rail && ui.groupMode && (ui.available.isNotEmpty() || ui.devices.isNotEmpty())) DeviceFilter(ui, filter) { id ->
                         picked = if (picked == id) null else id
+                        focusedDisplay.value = null
                         tappedRow.value = null
                     }
                     if (state == null) SkeletonPanels()
                     else Column(Modifier.graphicsLayer { alpha = dim }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        val state = shownState ?: state
-                        BrightnessPanel(state)
-                        // Volume follows the selected display, like the picture modes do. While (re)connecting: a placeholder the
-                        // same height so nothing below moves.
-                        if (state.volume != null) VolumePanel(state.volume, state.volumeFor) else if (!live) VolumeBone()
-                        ProfilesPanel(state)
-                        for (display in state.displays.filter { it.on && it.inputs.isNotEmpty() && (filter == null || it.owner == filter) }) InputsPanel(display)
+                        val all = shownState ?: state
+                        val state = if (all.displays.none { it.id == focused }) all else all.copy(displays = all.displays.filter { it.id == focused })
+                        val sliders: @Composable () -> Unit = {
+                            BrightnessPanel(state)
+                            // Brightness alone, apart from the mouse and the screen.
+                            SwitchCard("Others set this brightness", "Your group can change this device's brightness.", ui.screen) { com.greypaulino.switchmonitor.data.Remote.setScreenShare(it) }
+                            // Volume follows the selected display, like the picture modes do. While (re)connecting: a placeholder the
+                            // same height so nothing below moves.
+                            if (!deviceView) { if (state.volume != null) VolumePanel(state.volume, state.volumeFor) else if (!live) VolumeBone() }
+                        }
+                        val choices: @Composable () -> Unit = {
+                            if (!deviceView) ProfilesPanel(state)
+                            for (display in state.displays.filter { it.on && it.inputs.isNotEmpty() && (filter == null || it.owner == filter) }) InputsPanel(display)
+                        }
+                        // Sideways: what slides on the left, what is picked on the right.
+                        if (wide) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) { sliders() }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) { choices() }
+                        } else {
+                            sliders()
+                            choices()
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -161,16 +189,42 @@ fun ControlScreen(ui: RemoteUi, state: PcState?, live: Boolean = true) {
                 TouchpadScreen(ui)
             } else if (controlTab == 2) {
                 RemoteScreen(ui)
+            } else if (controlTab == 3) {
+                ScreenTab(ui)
             } else {
-                ShareScreen(ui)
+                PresenceScreen(ui)
             }
             ui.message?.let { Toast(it, Modifier.align(Alignment.BottomCenter)) }
         }
-        TabBar()
+    }
+    SettingsHost(ui, title, if (ui.groupMode) null else ui.host, inline = rail)
+    val root = Modifier.fillMaxSize().background(Ground).safeDrawingPadding().pointerInput(Unit) {
+        awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); touched[0] = android.os.SystemClock.elapsedRealtime() } }
+    }
+    // Remote and Presence belong to a computer: with only devices they are not there, and they never act on a device.
+    val shownTabs = if (onlyDevices) listOf(0, 1, 3) else tabs.indices.toList()
+    if (controlTab !in shownTabs) controlTab = 0
+    LaunchedEffect(controlTab, ui.target) { if ((controlTab == 2 || controlTab == 4) && ui.target in ui.devices) com.greypaulino.switchmonitor.data.Remote.aim("") }
+    if (wide) Row(root) {
+        if (rail) {
+            val (dot, status) = linkStatus(ui.phase, ui)
+            DeviceRail(dot, status, railItems(ui, state, filter) { id ->
+                picked = if (picked == id) null else id
+                focusedDisplay.value = null
+                tappedRow.value = null
+            }, settingsOpen) { settingsOpen = true }
+        }
+        if (rail && settingsOpen) Box(Modifier.weight(1f).fillMaxHeight()) {
+            SettingsPane(ui, if (ui.groupMode) null else ui.host)
+        } else content(Modifier.weight(1f).fillMaxHeight())
+        SideBar(shownTabs)
+    } else Column(root) {
+        content(Modifier.weight(1f).fillMaxWidth())
+        TabBar(shownTabs)
     }
 }
 
-/** 0 = the controls, 1 = the mouse and keyboard, 2 = Remote, 3 = Screen (this phone's screen on a computer). Kept outside the screen so it survives a reconnection. */
+/** 0 = the controls, 1 = the mouse and keyboard, 2 = Remote, 3 = Screen (this phone's screen on a computer), 4 = Monitor (a computer's monitor here). Kept outside the screen so it survives a reconnection. */
 private var controlTab by mutableIntStateOf(0)
 
 /** Opens the Screen tab with [device] picked as where to show this phone (a computer asked for it). */
@@ -179,30 +233,121 @@ internal fun showShareScreen(device: String) {
     controlTab = 3
 }
 
+private val tabs get() = listOf("Controls" to Glyphs.Sun, "Mouse" to Glyphs.Mouse, "Remote" to Glyphs.Remote, "Screen" to Glyphs.Display, "Presence" to Glyphs.Eye)
+
 @Composable
-private fun TabBar() {
-    Row(
-        Modifier.fillMaxWidth().background(Ground).border(1.dp, Line).padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+private fun TabButton(index: Int, modifier: Modifier) {
+    val tab = tabs[index]
+    val on = controlTab == index && !(settingsOpen && isRail())
+    Column(
+        modifier.clip(RoundedCornerShape(Corner.Small)).background(if (on) Raised else Color.Transparent).clickable { controlTab = index; settingsOpen = false },
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
-        for ((i, tab) in listOf("Controls" to Glyphs.Sun, "Mouse" to Glyphs.Mouse, "Remote" to Glyphs.Remote, "Screen" to Glyphs.Display).withIndex()) {
-            val on = controlTab == i
-            Column(
-                Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(14.dp))
-                    .background(if (on) Raised else Color.Transparent)
-                    .clickable { controlTab = i },
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-            ) {
-                Icon(tab.second, null, Modifier.size(22.dp), tint = if (on) Text else Muted)
-                Text(tab.first, Modifier.padding(top = 2.dp), fontSize = 12.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) Text else Muted)
-            }
-        }
+        Icon(tab.second, null, Modifier.size(22.dp), tint = if (on) Text else Muted)
+        Text(tab.first, Modifier.padding(top = 2.dp), fontSize = TextSize.Small, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) Text else Muted)
     }
 }
 
 @Composable
-private fun Header(computer: String, host: String?, phase: com.greypaulino.switchmonitor.data.Phase, ui: RemoteUi) {
-    var menu by remember { mutableStateOf(false) }
+private fun TabBar(shown: List<Int>) {
+    Row(
+        Modifier.fillMaxWidth().background(Ground).border(1.dp, Line).padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (i in shown) TabButton(i, Modifier.weight(1f).height(56.dp))
+    }
+}
+
+/** The tabs sideways: a column on the right, under the thumb. */
+@Composable
+private fun SideBar(shown: List<Int>) {
+    val short = isShort()
+    Row(Modifier.fillMaxHeight().background(Ground)) {
+        Box(Modifier.width(1.dp).fillMaxHeight().background(Line))
+        Column(
+            Modifier.width(if (short) 76.dp else 96.dp).fillMaxHeight().padding(horizontal = 8.dp, vertical = if (short) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (short) 2.dp else 8.dp, Alignment.CenterVertically),
+        ) {
+            // A phone held sideways: the tabs share the height there is.
+            for (i in shown) TabButton(i, if (short) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(72.dp))
+        }
+    }
+}
+
+/** Settings is open: a page of its own on a tablet, a full-screen dialog elsewhere. */
+private var settingsOpen by mutableStateOf(false)
+
+/** What the Settings page asks of the screen that holds it (file and permission pickers, the dialogs). */
+private class SettingsActions(val sendFiles: () -> Unit, val addWidget: () -> Unit, val leave: () -> Unit)
+private var settingsActions: SettingsActions? = null
+
+@Composable
+private fun SettingsPane(ui: RemoteUi, host: String?) {
+    val actions = settingsActions ?: return
+    SettingsContent(ui, host, close = { settingsOpen = false }, actions.sendFiles, actions.addWidget, actions.leave, page = true)
+}
+
+/** How the connection is, in a dot and a few words. */
+private fun linkStatus(phase: com.greypaulino.switchmonitor.data.Phase, ui: RemoteUi): Pair<Color, String> = if (ui.groupMode) {
+    // The group's own line: how many of its computers and devices are answering, not the state of one connection.
+    val parts = listOfNotNull(
+        ui.available.size.takeIf { it > 0 }?.let { if (it == 1) "1 computer" else "$it computers" },
+        ui.devices.size.takeIf { it > 0 }?.let { if (it == 1) "1 device" else "$it devices" })
+    if (parts.isNotEmpty()) Green to parts.joinToString(" · ") else Warn to "Nothing connected"
+} else when (phase) {
+    com.greypaulino.switchmonitor.data.Phase.Connected -> Green to "Connected over Wi-Fi"
+    com.greypaulino.switchmonitor.data.Phase.Offline -> Warn to "Can't reach it"
+    else -> Muted to "Connecting…"
+}
+
+/** The device column of a tablet: what picking one means depends on the tab. */
+@Composable
+private fun railItems(ui: RemoteUi, state: PcState?, filter: String?, onFilter: (String) -> Unit): List<RailItem> {
+    val tab = controlTab
+    val live = ui.liveGroup()
+    val aimed = ui.target.ifEmpty { ui.gateway }
+    val sharing by com.greypaulino.switchmonitor.data.MirrorService.active.collectAsState()
+    fun screens(id: String) = state?.displays?.count { it.owner == id && !it.key.startsWith("phone:") } ?: 0
+    fun pick(action: () -> Unit) = { settingsOpen = false; action() }
+    val items = live.map { pc ->
+        val device = pc.deviceId in ui.devices
+        val count = screens(pc.deviceId)
+        RailItem(
+            pc.name, if (device) "Connected" else if (count == 1) "1 screen" else if (count > 1) "$count screens" else "Connected", kindIcon(ui, pc.deviceId),
+            edge = if (tab == 3 && !settingsOpen) shareEdge(pc.deviceId) else null,
+            hold = if (tab == 3) pick { if (!sharing) holdShare(pc.deviceId) } else null,
+            selected = !settingsOpen && when (tab) {
+                0 -> pc.deviceId == filter
+                3 -> shareSelected(pc.deviceId)
+                else -> pc.deviceId == aimed
+            },
+            off = (tab == 2 || tab == 4) && device,
+            pick = pick {
+                when (tab) {
+                    0 -> onFilter(pc.deviceId)
+                    3 -> if (!sharing) tapShare(pc.deviceId)
+                    else -> Remote.aim(pc.deviceId)
+                }
+            },
+        )
+    }
+    // A single computer without a group has no list of its own: it stands alone in the column.
+    val all = items.ifEmpty { listOf(RailItem(ui.computer ?: "Computer", "Connected", Glyphs.Monitor, selected = !settingsOpen) {}) }
+    return if (tab != 3 || live.isEmpty()) all
+    else all + RailItem("This device", "This one", Glyphs.Phone, selected = !settingsOpen && (shareSelected(SELF) || sharing), edge = if (settingsOpen) null else shareEdge(SELF), pick = pick { if (!sharing) tapShare(SELF) })
+}
+
+@Composable
+private fun Header(computer: String, ui: RemoteUi) {
+    val (dot, status) = linkStatus(ui.phase, ui)
+    ScreenHeader(computer, if (ui.groupMode && dot == Green) "$status connected" else status, dot) {
+        IconButton(onClick = { settingsOpen = true }) { Icon(Glyphs.Gear, "Settings", tint = Text) }
+    }
+}
+
+/** The pickers and dialogs behind Settings, kept while the app is on screen so a picker's answer always arrives. */
+@Composable
+private fun SettingsHost(ui: RemoteUi, computer: String, host: String?, inline: Boolean) {
     var pickWidget by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     // Files for the computer this phone is controlling.
@@ -227,14 +372,14 @@ private fun Header(computer: String, host: String?, phase: com.greypaulino.switc
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Glyphs.Monitor, null, Modifier.size(20.dp), tint = Text)
-                        Text(pc.name, Modifier.padding(start = 12.dp), color = Text, fontSize = 16.sp)
+                        Text(pc.name, Modifier.padding(start = 12.dp), color = Text, fontSize = TextSize.Title)
                     }
                     if (ui.group.size > 1) Row(
                         Modifier.fillMaxWidth().clickable { chooseDevice = false; sendDevice = "*"; pickFiles.launch(arrayOf("*/*")) }.padding(vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Glyphs.Link, null, Modifier.size(20.dp), tint = Text)
-                        Text("All computers", Modifier.padding(start = 12.dp), color = Text, fontSize = 16.sp)
+                        Text("All computers", Modifier.padding(start = 12.dp), color = Text, fontSize = TextSize.Title)
                     }
                 }
             },
@@ -259,11 +404,11 @@ private fun Header(computer: String, host: String?, phase: com.greypaulino.switc
                         val square = k == com.greypaulino.switchmonitor.surfaces.Widgets.Kind.Small ||
                             k == com.greypaulino.switchmonitor.surfaces.Widgets.Kind.Profiles
                         Column(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(Corner.Small))
                                 .clickable { pickWidget = false; com.greypaulino.switchmonitor.surfaces.Widgets.pin(context, k) }
                                 .padding(6.dp),
                         ) {
-                            Text(names[k] ?: k.name, Modifier.padding(bottom = 8.dp), color = Soft, fontSize = 13.sp)
+                            Text(names[k] ?: k.name, Modifier.padding(bottom = 8.dp), color = Soft, fontSize = TextSize.Body)
                             Box(
                                 if (square) Modifier.size(150.dp)
                                 else Modifier.fillMaxWidth().height(170.dp),
@@ -286,113 +431,14 @@ private fun Header(computer: String, host: String?, phase: com.greypaulino.switc
             confirmButton = { androidx.compose.material3.TextButton(onClick = { pickWidget = false }) { Text("Cancel", color = Soft) } },
         )
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Raised), contentAlignment = Alignment.Center) {
-            Icon(Glyphs.Monitor, null, Modifier.size(20.dp), tint = Text)
-        }
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(computer, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val (dot, status) = if (ui.groupMode) {
-                    // The group's own line: how many of its computers are answering, not the state of one connection.
-                    val n = ui.available.size
-                    if (n > 0) Green to (if (n == 1) "1 computer connected" else "$n computers connected") else Warn to "No computer connected"
-                } else when (phase) {
-                    com.greypaulino.switchmonitor.data.Phase.Connected -> Green to "Connected over Wi-Fi"
-                    com.greypaulino.switchmonitor.data.Phase.Offline -> Warn to "Can't reach it · trying again"
-                    else -> Muted to "Connecting…"
-                }
-                Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
-                Text(status, Modifier.padding(start = 6.dp), fontSize = 13.sp, color = Muted)
-            }
-        }
-        val locationAsk = androidx.activity.compose.rememberLauncherForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
-        ) { granted -> if (granted[android.Manifest.permission.ACCESS_FINE_LOCATION] == true) Remote.setPresence(true) }
-        Box {
-            IconButton(onClick = { menu = true }) { Icon(Glyphs.More, "Menu", tint = Text) }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Raised) {
-                if (host != null) DropdownMenuItem(
-                    text = { Text("Address: $host", color = Muted) }, onClick = { menu = false }, enabled = false,
-                    leadingIcon = { Icon(Glyphs.Wifi, null, Modifier.size(20.dp), tint = Muted) },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (ui.screen) "Computers set this brightness: on" else "Computers set this brightness: off") },
-                    onClick = { menu = false; Remote.setScreenShare(!ui.screen) },
-                    leadingIcon = { Icon(if (ui.screen) Glyphs.Check else Glyphs.Sun, null, Modifier.size(20.dp), tint = if (ui.screen) Green else Text) },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (ui.screenAuto) "Turn on with spacedesk: yes" else "Turn on with spacedesk: no") },
-                    onClick = { menu = false; Remote.setScreenAuto(!ui.screenAuto) },
-                    leadingIcon = { Icon(if (ui.screenAuto) Glyphs.Check else Glyphs.Monitor, null, Modifier.size(20.dp), tint = if (ui.screenAuto) Green else Text) },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (ui.presence) "Presence: on" else "Presence: off") },
-                    onClick = {
-                        menu = false
-                        if (ui.presence) Remote.setPresence(false)
-                        else locationAsk.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
-                    },
-                    leadingIcon = { Icon(if (ui.presence) Glyphs.Check else Glyphs.Wifi, null, Modifier.size(20.dp), tint = if (ui.presence) Green else Text) },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (ui.clipboard) "Shared clipboard: on" else "Shared clipboard: off") },
-                    onClick = { Remote.setClipboardShare(!ui.clipboard) },
-                    leadingIcon = { Icon(if (ui.clipboard) Glyphs.Check else Glyphs.Copy, null, Modifier.size(20.dp), tint = if (ui.clipboard) Green else Text) },
-                )
-                if (ui.clipboard) DropdownMenuItem(
-                    text = { Text("Send my clipboard now") },
-                    onClick = {
-                        menu = false
-                        val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        val clip = try { manager.primaryClip?.takeIf { it.itemCount > 0 } } catch (_: Exception) { null }
-                        val uri = clip?.getItemAt(0)?.uri
-                        if (clip != null && uri != null && (0 until clip.description.mimeTypeCount).any { clip.description.getMimeType(it).startsWith("image/") }) {
-                            com.greypaulino.switchmonitor.data.Transfers.lastImageUri = ""
-                            com.greypaulino.switchmonitor.data.Transfers.sendImage(context, uri)
-                            Remote.notice("Image sent.")
-                        } else {
-                            val text = try { clip?.getItemAt(0)?.coerceToText(context)?.toString() } catch (_: Exception) { null }
-                            if (!text.isNullOrEmpty()) Remote.sendClipboardNow(text)
-                        }
-                    },
-                    leadingIcon = { Icon(Glyphs.Next, null, Modifier.size(20.dp), tint = Text) },
-                )
-                DropdownMenuItem(
-                    text = { Text("Send files…") },
-                    onClick = {
-                        menu = false
-                        // With several computers in the group, the person picks which one (or all); with one, it goes there.
-                        if (ui.group.size > 1) chooseDevice = true else { sendDevice = ""; pickFiles.launch(arrayOf("*/*")) }
-                    },
-                    leadingIcon = { Icon(Glyphs.Copy, null, Modifier.size(20.dp), tint = Text) },
-                )
-                DropdownMenuItem(
-                    text = { Text("Add a widget…") }, onClick = { menu = false; pickWidget = true },
-                    leadingIcon = { Icon(Glyphs.Widget, null, Modifier.size(20.dp), tint = Text) },
-                )
-                val update by com.greypaulino.switchmonitor.data.Updates.state.collectAsState()
-                DropdownMenuItem(
-                    text = { Text(if (update.step == com.greypaulino.switchmonitor.data.Updates.Step.Available) "Update available: ${update.latest}" else "Check for updates…") },
-                    onClick = { menu = false; com.greypaulino.switchmonitor.data.Updates.openDialog() },
-                    leadingIcon = {
-                        Icon(
-                            Glyphs.Next, null, Modifier.size(20.dp),
-                            tint = if (update.step == com.greypaulino.switchmonitor.data.Updates.Step.Available) Green else Text,
-                        )
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Change how I connect") }, onClick = { menu = false; Remote.forget() },
-                    leadingIcon = { Icon(Glyphs.Swap, null, Modifier.size(20.dp), tint = Text) },
-                )
-                if (ui.groupMode) DropdownMenuItem(
-                    text = { Text("Leave the group…") }, onClick = { menu = false; confirmLeave = true },
-                    leadingIcon = { Icon(Glyphs.Link, null, Modifier.size(20.dp), tint = Text) },
-                )
-            }
-        }
-    }
+    // With several computers in the group, the person picks which one (or all); with one, it goes there.
+    val actions = SettingsActions(
+        sendFiles = { if (!inline) settingsOpen = false; if (ui.group.size > 1) chooseDevice = true else { sendDevice = ""; pickFiles.launch(arrayOf("*/*")) } },
+        addWidget = { if (!inline) settingsOpen = false; pickWidget = true },
+        leave = { if (!inline) settingsOpen = false; confirmLeave = true },
+    )
+    settingsActions = actions
+    if (settingsOpen && !inline) SettingsScreen(ui, host, { settingsOpen = false }, actions.sendFiles, actions.addWidget, actions.leave)
 }
 
 // ---- Brightness ----
@@ -406,7 +452,7 @@ private fun BrightnessPanel(state: PcState) {
             if (state.canLink) LinkButton(state.linked)
         }
         val shown = state.displays.filter { it.on }
-        if (shown.isEmpty()) Text("No display can be controlled right now.", Modifier.padding(8.dp), color = Muted, fontSize = 14.sp)
+        if (shown.isEmpty()) Text("No display can be controlled right now.", Modifier.padding(8.dp), color = Muted, fontSize = TextSize.Body)
         // Linking works within a computer: its displays share one slider, the other computers' displays keep their own.
         val together = if (state.linkOwner.isEmpty()) shown else shown.filter { it.owner == state.linkOwner }
         if (state.linked && together.size > 1) {
@@ -422,34 +468,39 @@ private fun BrightnessPanel(state: PcState) {
 
 @Composable
 internal fun LinkButton(linked: Boolean) {
-    // Icon only (green when the displays move together).
+    // Icon only (filled when the displays move together).
     Box(
         Modifier
             .size(38.dp)
             .clip(CircleShape)
-            .background(if (linked) Green else Raised)
-            .border(1.dp, if (linked) Green else Line, CircleShape)
+            .background(if (linked) Text else Raised)
+            .border(1.dp, if (linked) Text else Line, CircleShape)
             .clickable(onClickLabel = if (linked) "Unlink brightness" else "Link brightness") { Remote.link(!linked) },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Glyphs.Link, if (linked) "Linked" else "Not linked", Modifier.size(18.dp), tint = if (linked) Color(0xFF0F2416) else Text)
+        Icon(Glyphs.Link, if (linked) "Linked" else "Not linked", Modifier.size(18.dp), tint = if (linked) Ink else Text)
     }
 }
 
-private const val FILTER_IDLE = 3_000L
+private const val FILTER_IDLE = 12_000L
+/** A display picked in the list lets go sooner than a computer picked above. */
+private const val FOCUS_IDLE = 5_000L
+
+/** A display tapped in Brightness: only what is its own is shown. Tapping it again, or leaving it alone, brings all back. */
+private val focusedDisplay = mutableStateOf<String?>(null)
+
+private fun tapDisplay(id: String) {
+    focusedDisplay.value = if (focusedDisplay.value == id) null else id
+    tappedRow.value = id
+    Remote.select(id)
+}
 
 /** The display last touched: while filtering by computer, only that one (or the computer's own) brings its picture modes. */
 private val tappedRow = mutableStateOf<String?>(null)
 
 /** The computers of the group under the app's name: picking one shows only what is its own. */
 @Composable
-private fun DeviceFilter(ui: RemoteUi, chosen: String?, onPick: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (pc in ui.group.filter { it.deviceId in ui.available }) {
-            Chip(pc.name, selected = pc.deviceId == chosen, icon = if (ui.available[pc.deviceId] == true) Glyphs.Laptop else Glyphs.Monitor) { onPick(pc.deviceId) }
-        }
-    }
-}
+private fun DeviceFilter(ui: RemoteUi, chosen: String?, onPick: (String) -> Unit) = DeviceBar(ui, ui.liveGroup(), chosen, Modifier.fillMaxWidth(), onPick)
 
 /** A row of a computer that arrives makes its room smoothly; one that leaves folds it away; any other is simply there. */
 @Composable
@@ -471,9 +522,9 @@ private fun DisplayRow(display: Display) {
         Modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = strength }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(Corner.Medium))
             .background(if (display.selected) Raised else Color.Transparent)
-            .clickable(enabled = !display.away) { tappedRow.value = display.id; Remote.select(display.id) }
+            .clickable(enabled = !display.away) { tapDisplay(display.id) }
             .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
     ) {
         DisplayLine(display, lit = display.selected, value = if (display.ready) "${level.floatValue.roundToInt()}%" else "…")
@@ -490,7 +541,7 @@ private fun LinkedBox(displays: List<Display>) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(Corner.Medium))
             .background(Raised)
             .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -499,7 +550,7 @@ private fun LinkedBox(displays: List<Display>) {
             key(d.owner, d.key) {
                 Folding(d.arrival != null && !d.away, d.leaving) {
                     val strength by animateFloatAsState(if (d.away) 0.45f else 1f, tween(450), label = "away")
-                    Box(Modifier.graphicsLayer { alpha = strength }.clickable(enabled = !d.away) { tappedRow.value = d.id; Remote.select(d.id) }) {
+                    Box(Modifier.graphicsLayer { alpha = strength }.clickable(enabled = !d.away) { tapDisplay(d.id) }) {
                         DisplayLine(d, lit = !d.away, value = if (i == 0) (if (lead.ready) "${level.floatValue.roundToInt()}%" else "…") else "")
                     }
                 }
@@ -550,13 +601,13 @@ internal fun DisplayLine(display: Display, lit: Boolean, value: String) {
     val haptics = LocalHapticFeedback.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (lit) Green else Color(0xFF5A5A5A)))
-        Icon(if (display.isLaptop) Glyphs.Laptop else Glyphs.Monitor, null, Modifier.padding(start = 10.dp).size(18.dp), tint = Muted)
+        Icon(if (display.key == "screen" || display.key.startsWith("phone:")) Glyphs.Phone else if (display.isLaptop) Glyphs.Laptop else Glyphs.Monitor, null, Modifier.padding(start = 10.dp).size(18.dp), tint = Muted)
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Crossfade(display.arrival, animationSpec = tween(700), label = "name") { arrival ->
-                Text(arrival ?: display.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (arrival != null && !display.away) Green else Text,
+                Text(arrival ?: display.name, fontSize = TextSize.Body, fontWeight = FontWeight.Medium, color = if (arrival != null && !display.away) Green else Text,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            display.remoteOf?.let { Text("Remote · $it", fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            display.remoteOf?.let { Text("Remote · $it", fontSize = TextSize.Small, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (display.main || display.canBeMain) {
             val on = display.main
@@ -564,9 +615,9 @@ internal fun DisplayLine(display: Display, lit: Boolean, value: String) {
                 Modifier
                     .height(30.dp)
                     .widthIn(min = 34.dp)
-                    .clip(RoundedCornerShape(15.dp))
+                    .clip(RoundedCornerShape(Corner.Medium))
                     .background(if (on) Text else Color.Transparent)
-                    .border(1.dp, if (on) Text else Color(0x33FFFFFF), RoundedCornerShape(15.dp))
+                    .border(1.dp, if (on) Text else Color(0x33FFFFFF), RoundedCornerShape(Corner.Medium))
                     .combinedClickable(
                         onClick = { if (!on) Remote.main(display.id) },
                         onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); Remote.preferred(display.id) },
@@ -575,10 +626,10 @@ internal fun DisplayLine(display: Display, lit: Boolean, value: String) {
                     .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(if (display.preferred) "M ★" else "M", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (on) Ink else Muted)
+                Text(if (display.preferred) "M ★" else "M", fontSize = TextSize.Small, fontWeight = FontWeight.Bold, color = if (on) Ink else Muted)
             }
         }
-        Text(value, Modifier.width(48.dp), textAlign = TextAlign.End, fontSize = 15.sp, color = Soft)
+        Text(value, Modifier.width(48.dp), textAlign = TextAlign.End, fontSize = TextSize.Body, color = Soft)
     }
 }
 
@@ -641,9 +692,9 @@ private fun VolumePanel(volume: com.greypaulino.switchmonitor.data.Volume, forDi
             Icon(if (volume.muted) Glyphs.SpeakerOff else Glyphs.Speaker, null, Modifier.size(20.dp), tint = Text)
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
                 PanelTitle("Volume")
-                if (forDisplay != null) Text(forDisplay, fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (forDisplay != null) Text(forDisplay, fontSize = TextSize.Small, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(if (volume.muted) "Muted" else "${level.floatValue.roundToInt()}%", Modifier.padding(end = 8.dp), fontSize = 15.sp, color = Soft)
+            Text(if (volume.muted) "Muted" else "${level.floatValue.roundToInt()}%", Modifier.padding(end = 8.dp), fontSize = TextSize.Body, color = Soft)
         }
         androidx.compose.animation.AnimatedVisibility(true) {
             Row(Modifier.fillMaxWidth().padding(start = 2.dp, end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -694,23 +745,23 @@ private fun ProfilesPanel(state: PcState) {
         }
         state.modes?.let { modes ->
             HorizontalDivider(Modifier.padding(top = 16.dp, bottom = 14.dp), color = Color(0x1AFFFFFF))
-            Text("Picture mode · ${modes.display}", Modifier.padding(bottom = 10.dp), fontSize = 13.sp, color = Muted)
+            Text("Picture mode · ${modes.display}", Modifier.padding(bottom = 10.dp), fontSize = TextSize.Body, color = Muted)
             FadingRow(spacing = 8.dp, selected = modes.options.indexOfFirst { it.value == modes.current }) {
                 items(modes.options, key = { it.value }) { option ->
                     val on = option.value == modes.current
                     Box(
                         Modifier
                             .height(38.dp)
-                            .clip(RoundedCornerShape(19.dp))
+                            .clip(RoundedCornerShape(Corner.Large))
                             .background(if (on) Text else Raised)
-                            .border(1.dp, if (on) Text else Line, RoundedCornerShape(19.dp))
+                            .border(1.dp, if (on) Text else Line, RoundedCornerShape(Corner.Large))
                             .clickable(enabled = !on) { Remote.mode(option.value) }
                             .padding(start = 12.dp, end = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Glyphs.pictureMode(option.label), null, Modifier.size(16.dp), tint = if (on) Ink else Soft)
-                            Text(option.label, Modifier.padding(start = 6.dp), fontSize = 13.sp, color = if (on) Ink else Text,
+                            Text(option.label, Modifier.padding(start = 6.dp), fontSize = TextSize.Body, color = if (on) Ink else Text,
                                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
                         }
                     }
@@ -725,7 +776,7 @@ internal fun ProfileBadge(profile: Profile) {
     Column(
         Modifier
             .width(56.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(Corner.Small))
             .clickable { Remote.profile(profile.name) }
             .padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -741,11 +792,11 @@ internal fun ProfileBadge(profile: Profile) {
         ) {
             val glyph = Glyphs.profile(profile.icon, profile.custom)
             if (glyph != null) Icon(glyph, null, Modifier.size(18.dp), tint = Ink)
-            else Text(profile.name.take(1).uppercase(), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink)
+            else Text(profile.name.take(1).uppercase(), fontSize = TextSize.Title, fontWeight = FontWeight.Bold, color = Ink)
         }
-        Text(profile.name, Modifier.padding(top = 5.dp), fontSize = 11.sp, color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(profile.name, Modifier.padding(top = 5.dp), fontSize = TextSize.Small, color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
         // Changed by hand since it was applied: it stays chosen, marked "custom" (the computer offers to save it).
-        if (profile.modified) Text("custom", fontSize = 10.sp, color = Muted, maxLines = 1)
+        if (profile.modified) Text("custom", fontSize = TextSize.Small, color = Muted, maxLines = 1)
     }
 }
 
@@ -771,7 +822,7 @@ private fun InputsPanel(display: Display) {
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        Text("Tap twice to switch · hold to add or skip it in Next input", fontSize = 12.sp, color = Muted)
+        Text("Tap twice to switch · hold to add or skip it in Next input", fontSize = TextSize.Small, color = Muted)
     }
 }
 
@@ -783,9 +834,9 @@ private fun InputTile(port: InputPort, armed: Boolean, modifier: Modifier, onTap
     Box(
         modifier
             .heightIn(min = 96.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(Corner.Medium))
             .background(back)
-            .border(1.dp, if (port.current || armed) back else Line, RoundedCornerShape(16.dp))
+            .border(1.dp, if (port.current || armed) back else Line, RoundedCornerShape(Corner.Medium))
             .combinedClickable(onClick = onTap, onLongClick = onHold),
     ) {
         // Next input: a green badge when * stops at this input, a hollow one when it skips it (hold the tile to change).
@@ -807,9 +858,9 @@ private fun InputTile(port: InputPort, armed: Boolean, modifier: Modifier, onTap
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(Glyphs.Port, null, Modifier.size(24.dp), tint = fore)
-            Text(port.label, Modifier.padding(top = 4.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = fore,
+            Text(port.label, Modifier.padding(top = 4.dp), fontSize = TextSize.Body, fontWeight = FontWeight.SemiBold, color = fore,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (port.current || armed) Text(if (port.current) "In use" else "Tap again", fontSize = 11.sp, color = fore.copy(alpha = 0.8f))
+            if (port.current || armed) Text(if (port.current) "In use" else "Tap again", fontSize = TextSize.Small, color = fore.copy(alpha = 0.8f))
         }
     }
 }
@@ -820,11 +871,11 @@ fun Toast(text: String, modifier: Modifier = Modifier) {
         modifier
             .safeDrawingPadding()
             .padding(16.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(Corner.Small))
             .background(Card)
-            .border(1.dp, Warn.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            .border(1.dp, Warn.copy(alpha = 0.5f), RoundedCornerShape(Corner.Small))
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Text(text, color = Warn, fontSize = 14.sp)
+        Text(text, color = Warn, fontSize = TextSize.Body)
     }
 }

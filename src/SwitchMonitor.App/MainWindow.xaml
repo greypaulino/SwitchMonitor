@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:SwitchMonitor.App.ViewModels"
         xmlns:app="clr-namespace:SwitchMonitor.App"
-        Title="SwitchMonitor v2 (preview)" Icon="pack://application:,,,/monitor-switch.ico" Width="980" Height="820" MinWidth="740" MinHeight="500"
+        Title="SwitchMonitor v2 (preview)" Icon="pack://application:,,,/monitor-switch.ico" Width="1120" Height="780" MinWidth="940" MinHeight="520"
         WindowStyle="None" AllowsTransparency="True" Background="#01000000" ResizeMode="CanResize"
         Foreground="{StaticResource TextBrush}" FontFamily="Segoe UI" FontSize="13"
         WindowStartupLocation="CenterScreen">
@@ -143,7 +143,7 @@
                   Background="Transparent" MinHeight="34">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="42" />
-                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="146" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="52" />
                     <ColumnDefinition Width="36" />
@@ -202,7 +202,7 @@
                 </Grid.Style>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="42" />
-                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="146" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource SettingIcon}" HorizontalAlignment="Left" />
@@ -228,12 +228,12 @@
                 </Grid.Style>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="42" />
-                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="146" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource SettingIcon}" HorizontalAlignment="Left" />
                 <TextBlock Grid.Column="1" Text="{Binding Name}" Style="{StaticResource RowName}" />
-                <ComboBox Grid.Column="2" HorizontalAlignment="Left" MinWidth="220" ItemsSource="{Binding Options}"
+                <ComboBox Grid.Column="2" HorizontalAlignment="Left" MinWidth="140" ItemsSource="{Binding Options}"
                           SelectedItem="{Binding Selected, Mode=TwoWay}" AutomationProperties.Name="{Binding Name}" />
             </Grid>
         </DataTemplate>
@@ -241,7 +241,7 @@
             <Grid Margin="0,0,0,12" ToolTip="{Binding Note}" MinHeight="34">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="42" />
-                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="146" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource SettingIcon}" HorizontalAlignment="Left" Opacity="0.6" />
@@ -264,11 +264,15 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="200" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
         <!-- Soft light behind the glass, top left -->
-        <Rectangle Grid.RowSpan="5" Fill="{DynamicResource GlowBrush}" IsHitTestVisible="False" RadiusX="8" RadiusY="8" />
+        <Rectangle Grid.RowSpan="5" Grid.ColumnSpan="2" Fill="{DynamicResource GlowBrush}" IsHitTestVisible="False" RadiusX="8" RadiusY="8" />
         <!-- A soft point of light that follows the pointer, under everything: it brightens the window ground and the
              see-through card backgrounds, never the text or controls on top of them -->
-        <Rectangle x:Name="PointerLight" Grid.RowSpan="5" IsHitTestVisible="False" Opacity="0">
+        <Rectangle x:Name="PointerLight" Grid.RowSpan="5" Grid.ColumnSpan="2" IsHitTestVisible="False" Opacity="0">
             <Rectangle.Fill>
                 <RadialGradientBrush x:Name="PointerLightBrush" MappingMode="Absolute" RadiusX="150" RadiusY="150" Center="0,0" GradientOrigin="0,0">
                     <GradientStop Color="#14FFFFFF" Offset="0" />
@@ -278,8 +282,71 @@
             </Rectangle.Fill>
         </Rectangle>
 
-        <!-- Views -->
-        <Border Padding="22,18,16,12">
+        <!-- Sidebar: name and state, the views, Settings at the bottom -->
+        <Border Grid.Column="0" Grid.RowSpan="5" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0" Padding="10,16,10,14">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="6,0,6,18">
+                    <StackPanel Orientation="Horizontal">
+                        <Border Style="{StaticResource IconTile}" Width="30" Height="30" CornerRadius="10" Background="{StaticResource AccentBrush}" Margin="0,0,10,0">
+                            <TextBlock Text="&#xE7F4;" Style="{StaticResource Glyph}" Foreground="{StaticResource AccentOnBrush}" HorizontalAlignment="Center" FontSize="14"
+                                       Tag="NoRestyle" />
+                        </Border>
+                        <TextBlock Text="SwitchMonitor" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <DockPanel Margin="2,10,0,0">
+                        <Ellipse x:Name="StatusDot" Width="7" Height="7" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="#4CD97B" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding StatusIsError}" Value="True">
+                                                <Setter Property="Fill" Value="{StaticResource ErrorBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <TextBlock x:Name="StatusText" Text="{Binding Status}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       FontSize="12">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding StatusIsError}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                    </DockPanel>
+                </StackPanel>
+                <!-- The light pill slides to the current view (NavTab leaves its own background clear) -->
+                <Grid x:Name="NavTabs" WindowChrome.IsHitTestVisibleInChrome="True" VerticalAlignment="Stretch">
+                    <Border x:Name="NavIndicator" Background="{StaticResource PillOnBrush}" CornerRadius="16" Margin="2,0,2,0"
+                            VerticalAlignment="Top" Height="0" Opacity="0" IsHitTestVisible="False">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="NavIndicatorShift" />
+                        </Border.RenderTransform>
+                    </Border>
+                    <DockPanel LastChildFill="False">
+                        <StackPanel DockPanel.Dock="Top">
+                        <RadioButton Style="{StaticResource NavTab}" Content="Displays" Tag="&#xE7F4;" IsChecked="{Binding IsDisplaysTab, Mode=TwoWay}" />
+                        <RadioButton Style="{StaticResource NavTab}" Content="Profiles" Tag="&#xE8EC;" IsChecked="{Binding IsProfilesTab, Mode=TwoWay}" />
+                        <RadioButton Style="{StaticResource NavTab}" Content="Shortcuts" Tag="&#xE765;" IsChecked="{Binding IsShortcutsTab, Mode=TwoWay}" />
+                        <RadioButton Style="{StaticResource NavTab}" Content="Apps" Tag="&#xE71D;" IsChecked="{Binding IsAppsTab, Mode=TwoWay}" />
+                        <RadioButton Style="{StaticResource NavTab}" Content="Presence" Tag="&#xE805;" IsChecked="{Binding IsPresenceTab, Mode=TwoWay}" />
+                        </StackPanel>
+                        <StackPanel DockPanel.Dock="Bottom">
+                        <RadioButton Style="{StaticResource NavTab}" Content="Settings" Tag="&#xE713;" IsChecked="{Binding IsSettingsTab, Mode=TwoWay}" />
+                        </StackPanel>
+                    </DockPanel>
+                </Grid>
+            </DockPanel>
+        </Border>
+
+        <!-- Header: the title of the view, refresh and the window buttons -->
+        <Border Grid.Column="1" Padding="22,14,16,4">
             <DockPanel>
                 <!-- Window buttons, drawn in the header -->
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center"
@@ -291,50 +358,28 @@
                     <Button x:Name="CloseButton" Style="{StaticResource IconButton}" Content="&#xE8BB;" FontSize="10" Click="CloseWindow"
                             ToolTip="Close (keeps running in the tray)" AutomationProperties.Name="Close" />
                 </StackPanel>
-                <Border DockPanel.Dock="Right" Width="1" Height="22" Background="{StaticResource LineBrush}" Margin="8,0,2,0" />
-                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource IconToggle}" Content="&#xE713;" Margin="6,0,0,0"
-                              WindowChrome.IsHitTestVisibleInChrome="True" IsChecked="{Binding IsSettingsTab, Mode=TwoWay}"
-                              ToolTip="Settings of SwitchMonitor" AutomationProperties.Name="Settings" />
                 <Button DockPanel.Dock="Right" Command="{Binding RefreshCommand}" WindowChrome.IsHitTestVisibleInChrome="True"
-                        ToolTip="Refresh displays: look for displays again (after connecting or turning one on)" AutomationProperties.Name="Refresh displays" VerticalAlignment="Center">
+                        ToolTip="Refresh displays: look for displays again (after connecting or turning one on)" AutomationProperties.Name="Refresh displays" VerticalAlignment="Center" Margin="0,0,8,0">
                     <TextBlock Text="&#xE72C;" Style="{StaticResource Glyph}" FontSize="13" Foreground="{StaticResource TextBrush}" Margin="2,1,2,1" />
                 </Button>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Style="{StaticResource IconTile}" Width="34" Height="34" CornerRadius="11" Background="{StaticResource AccentBrush}" Margin="0,0,12,0">
-                        <TextBlock Text="&#xE7F4;" Style="{StaticResource Glyph}" Foreground="{StaticResource AccentOnBrush}" HorizontalAlignment="Center" FontSize="15"
-                                   Tag="NoRestyle" />
-                    </Border>
-                    <TextBlock Text="SwitchMonitor" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Displays" FontSize="22" FontWeight="SemiBold" Visibility="{Binding IsDisplaysTab, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="Profiles" FontSize="22" FontWeight="SemiBold" Visibility="{Binding IsProfilesTab, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="Shortcuts" FontSize="22" FontWeight="SemiBold" Visibility="{Binding IsShortcutsTab, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="Apps" FontSize="22" FontWeight="SemiBold" Visibility="{Binding IsAppsTab, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="Presence" FontSize="22" FontWeight="SemiBold" Visibility="{Binding IsPresenceTab, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="Settings" FontSize="22" FontWeight="SemiBold" Visibility="{Binding IsSettingsTab, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="Learn settings" FontSize="22" FontWeight="SemiBold" Visibility="{Binding IsLearnTab, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </DockPanel>
         </Border>
 
-        <!-- Navigation on the left; on the Displays view, the profiles (apply to every display) on the right, in one row -->
-        <DockPanel Grid.Row="1" Margin="22,8,22,24" LastChildFill="True" Panel.ZIndex="5">
-            <Border DockPanel.Dock="Left" VerticalAlignment="Top" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}"
-                    BorderThickness="1" CornerRadius="20" Padding="2">
-                <!-- The light pill slides to the current view (NavTab leaves its own background clear) -->
-                <Grid x:Name="NavTabs">
-                    <Border x:Name="NavIndicator" Background="{StaticResource PillOnBrush}" CornerRadius="16" Margin="2"
-                            HorizontalAlignment="Left" Width="0" Opacity="0" IsHitTestVisible="False">
-                        <Border.RenderTransform>
-                            <TranslateTransform x:Name="NavIndicatorShift" />
-                        </Border.RenderTransform>
-                    </Border>
-                    <StackPanel Orientation="Horizontal">
-                        <RadioButton Style="{StaticResource NavTab}" Content="Displays" Tag="&#xE7F4;" IsChecked="{Binding IsDisplaysTab, Mode=TwoWay}" />
-                        <RadioButton Style="{StaticResource NavTab}" Content="Profiles" Tag="&#xE8EC;" IsChecked="{Binding IsProfilesTab, Mode=TwoWay}" />
-                        <RadioButton Style="{StaticResource NavTab}" Content="Shortcuts" Tag="&#xE765;" IsChecked="{Binding IsShortcutsTab, Mode=TwoWay}" />
-                        <RadioButton Style="{StaticResource NavTab}" Content="Apps" Tag="&#xE71D;" IsChecked="{Binding IsAppsTab, Mode=TwoWay}" />
-                        <RadioButton Style="{StaticResource NavTab}" Content="Presence" Tag="&#xE805;" IsChecked="{Binding IsPresenceTab, Mode=TwoWay}" />
-                    </StackPanel>
-                </Grid>
-            </Border>
-            <DockPanel Margin="16,0,0,0" Visibility="{Binding ShowsMonitorList, Converter={StaticResource BoolToVisibility}}">
-                <ItemsControl ItemsSource="{Binding Scenes}" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <!-- On the Displays view, the profiles (they apply to every display) -->
+        <DockPanel Grid.Row="1" Grid.Column="1" Margin="16,6,22,14" LastChildFill="True" Panel.ZIndex="5">
+            <DockPanel Visibility="{Binding ShowsMonitorList, Converter={StaticResource BoolToVisibility}}">
+                <ItemsControl ItemsSource="{Binding Scenes}" HorizontalAlignment="Left" VerticalAlignment="Center">
                     <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate><WrapPanel HorizontalAlignment="Right" /></ItemsPanelTemplate>
+                        <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate DataType="{x:Type vm:SceneViewModel}">
@@ -397,7 +442,7 @@
         </DockPanel>
 
         <!-- Notices under the header: an available update and shortcut problems (each only when there is one) -->
-        <StackPanel Grid.Row="2">
+        <StackPanel Grid.Row="2" Grid.Column="1">
         <!-- An update is available: one click installs it (the portable edition opens the release page) -->
         <Border Background="{StaticResource AccentSoftBrush}" Padding="16,8" CornerRadius="14" Margin="16,0,16,8"
                 Visibility="{Binding Updates.IsAvailable, Converter={StaticResource BoolToVisibility}}">
@@ -423,26 +468,25 @@
         </StackPanel>
 
         <!-- Displays view: the profile in use across the top, the display list on the left, its controls on the right -->
-        <Grid x:Name="DisplaysView" Grid.Row="3" Visibility="{Binding ShowsMonitorList, Converter={StaticResource BoolToVisibility}}">
+        <Grid x:Name="DisplaysView" Grid.Row="3" Grid.Column="1" Visibility="{Binding ShowsMonitorList, Converter={StaticResource BoolToVisibility}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="250" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
 
 
             <!-- Displays -->
-            <ListBox Grid.Row="1" Grid.RowSpan="2" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Selected}"
+            <ListBox Grid.Row="0" ItemsSource="{Binding Monitors}" SelectedItem="{Binding Selected}"
                      Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
-                     Padding="22,0,10,16" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     Padding="16,0,22,6" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      ItemContainerStyle="{StaticResource ListRow}" AutomationProperties.Name="Displays">
+                <ListBox.ItemsPanel>
+                    <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
                 <ListBox.ItemTemplate>
                     <DataTemplate DataType="{x:Type vm:MonitorViewModel}">
-                        <DockPanel ToolTip="{Binding Details}">
+                        <DockPanel ToolTip="{Binding Details}" MaxWidth="270" Margin="0,0,6,0">
                             <Border x:Name="Tile" Style="{StaticResource IconTile}" Width="38" Height="38" CornerRadius="12" Margin="0,0,12,0">
                                 <TextBlock Text="{Binding DisplayGlyph}" Style="{StaticResource Glyph}" FontSize="17"
                                            Foreground="{StaticResource TextBrush}" HorizontalAlignment="Center" />
@@ -456,7 +500,7 @@
                                     <TextBlock x:Name="Title" Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
                                 <TextBlock x:Name="Sub" Text="{Binding Subtitle}" Foreground="{StaticResource MutedBrush}" FontSize="12"
-                                           TextWrapping="Wrap" Margin="0,2,0,0" />
+                                           TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
                             </StackPanel>
                         </DockPanel>
                         <DataTemplate.Triggers>
@@ -471,7 +515,7 @@
             </ListBox>
 
             <!-- Looking for displays (start, Refresh): the list and the page as placeholders, so nothing pops in from empty -->
-            <StackPanel Grid.Row="1" Grid.RowSpan="2" Margin="22,0,10,16"
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="22,0,22,6"
                         Visibility="{Binding ShowsSearchSkeleton, Converter={StaticResource BoolToVisibility}}">
                 <DockPanel Margin="10,10,10,14">
                     <Border Style="{StaticResource Bone}" Width="38" Height="38" CornerRadius="12" Margin="0,0,12,0" />
@@ -488,7 +532,7 @@
                     </StackPanel>
                 </DockPanel>
             </StackPanel>
-            <StackPanel Grid.Row="1" Grid.Column="1" Margin="12,0,22,16"
+            <StackPanel Grid.Row="2" Margin="22,0,22,16"
                         Visibility="{Binding ShowsSearchSkeleton, Converter={StaticResource BoolToVisibility}}">
                 <DockPanel Margin="4,6,0,26">
                     <Border Style="{StaticResource Bone}" Width="48" Height="48" CornerRadius="15" Margin="0,0,14,0" />
@@ -517,21 +561,21 @@
                             <Border Style="{StaticResource Bone}" Width="80" Height="14" Margin="12,0,0,0" />
                         </StackPanel>
                         <Grid Height="34" Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
                             <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                             <Border Grid.Column="1" Style="{StaticResource Bone}" Width="90" Height="12" HorizontalAlignment="Left" />
                             <Border Grid.Column="2" Style="{StaticResource Bone}" Height="6" CornerRadius="3" Margin="0,0,8,0" />
                             <Border Grid.Column="3" Style="{StaticResource Bone}" Width="32" Height="12" HorizontalAlignment="Right" />
                         </Grid>
                         <Grid Height="34" Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
                             <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                             <Border Grid.Column="1" Style="{StaticResource Bone}" Width="70" Height="12" HorizontalAlignment="Left" />
                             <Border Grid.Column="2" Style="{StaticResource Bone}" Height="6" CornerRadius="3" Margin="0,0,8,0" />
                             <Border Grid.Column="3" Style="{StaticResource Bone}" Width="32" Height="12" HorizontalAlignment="Right" />
                         </Grid>
                         <Grid Height="34" Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
                             <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                             <Border Grid.Column="1" Style="{StaticResource Bone}" Width="110" Height="12" HorizontalAlignment="Left" />
                             <Border Grid.Column="2" Style="{StaticResource Bone}" Height="6" CornerRadius="3" Margin="0,0,8,0" />
@@ -617,7 +661,7 @@
             </Border>
 
             <!-- Display heading: fixed above the scrolling controls, like the heading of a profile -->
-            <DockPanel Grid.Row="0" Grid.Column="1" Margin="16,6,22,16" DataContext="{Binding Selected}">
+            <DockPanel Grid.Row="1" Margin="22,4,22,12" DataContext="{Binding Selected}">
             <DockPanel.Style>
                 <Style TargetType="DockPanel">
             <Style.Triggers>
@@ -661,7 +705,7 @@
             </DockPanel>
 
             <!-- Controls of the selected display -->
-            <ScrollViewer Grid.Row="1" Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="12,0,22,16">
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="22,0,22,16">
                 <ScrollViewer.Style>
                     <Style TargetType="ScrollViewer">
                         <Style.Triggers>
@@ -669,7 +713,7 @@
                         </Style.Triggers>
                     </Style>
                 </ScrollViewer.Style>
-                <app:ColumnsPanel DataContext="{Binding Selected}" MinColumnWidth="540" MaxColumns="2">
+                <app:ColumnsPanel DataContext="{Binding Selected}" MinColumnWidth="390" MaxColumns="2" Gap="16">
                     <app:ColumnsPanel.Style>
                         <Style TargetType="app:ColumnsPanel">
                             <Style.Triggers>
@@ -699,15 +743,15 @@
                                     <Border Style="{StaticResource Bone}" Width="64" Height="14" Margin="12,0,0,0" />
                                 </StackPanel>
                                 <WrapPanel HorizontalAlignment="Center" Margin="0,4,0,0">
-                                    <StackPanel Margin="8,0,8,8" Width="144">
+                                    <StackPanel Margin="4,0,4,8" Width="108">
                                         <Border Style="{StaticResource Bone}" Height="100" CornerRadius="14" />
                                         <Border Style="{StaticResource Bone}" Width="78" Height="22" Margin="0,10,0,0" />
                                     </StackPanel>
-                                    <StackPanel Margin="8,0,8,8" Width="144">
+                                    <StackPanel Margin="4,0,4,8" Width="108">
                                         <Border Style="{StaticResource Bone}" Height="100" CornerRadius="14" />
                                         <Border Style="{StaticResource Bone}" Width="78" Height="22" Margin="0,10,0,0" />
                                     </StackPanel>
-                                    <StackPanel Margin="8,0,8,8" Width="144">
+                                    <StackPanel Margin="4,0,4,8" Width="108">
                                         <Border Style="{StaticResource Bone}" Height="100" CornerRadius="14" />
                                         <Border Style="{StaticResource Bone}" Width="78" Height="22" Margin="0,10,0,0" />
                                     </StackPanel>
@@ -723,7 +767,7 @@
                                 </StackPanel>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="92" Height="12" HorizontalAlignment="Left" />
@@ -732,7 +776,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="78" Height="12" HorizontalAlignment="Left" />
@@ -741,7 +785,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="70" Height="12" HorizontalAlignment="Left" />
@@ -750,7 +794,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="110" Height="12" HorizontalAlignment="Left" />
@@ -759,7 +803,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="80" Height="12" HorizontalAlignment="Left" />
@@ -768,7 +812,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="96" Height="12" HorizontalAlignment="Left" />
@@ -815,9 +859,9 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:InputViewModel}">
                                         <!-- One connector: its outline and name centered on the tile, its shortcut under it -->
-                                        <StackPanel Margin="8,0,8,8" Width="144">
+                                        <StackPanel Margin="4,0,4,8" Width="108">
                                             <Grid>
-                                                <Button x:Name="InputButton" Command="{Binding SelectCommand}" Height="100" Padding="10"
+                                                <Button x:Name="InputButton" Command="{Binding SelectCommand}" Height="92" Padding="4"
                                                         HorizontalContentAlignment="Stretch" ToolTip="{Binding Label}">
                                                     <Grid>
                                                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -941,7 +985,7 @@
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="42" />
-                                            <ColumnDefinition Width="150" />
+                                            <ColumnDefinition Width="146" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="88" />
                                         </Grid.ColumnDefinitions>
@@ -976,7 +1020,7 @@
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="42" />
-                                            <ColumnDefinition Width="150" />
+                                            <ColumnDefinition Width="146" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="52" />
                                         </Grid.ColumnDefinitions>
@@ -990,7 +1034,7 @@
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="42" />
-                                            <ColumnDefinition Width="150" />
+                                            <ColumnDefinition Width="146" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="52" />
                                         </Grid.ColumnDefinitions>
@@ -1004,7 +1048,7 @@
                                     <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="42" />
-                                            <ColumnDefinition Width="150" />
+                                            <ColumnDefinition Width="146" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="52" />
                                         </Grid.ColumnDefinitions>
@@ -1025,7 +1069,7 @@
         </Grid>
 
         <!-- Profiles view -->
-        <Grid x:Name="ProfilesView" Grid.Row="3" DataContext="{Binding ProfileEditor}"
+        <Grid x:Name="ProfilesView" Grid.Row="3" Grid.Column="1" DataContext="{Binding ProfileEditor}"
               Visibility="{Binding DataContext.IsProfilesTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
             <Grid.Resources>
                 <!-- One setting of the profile (normal, advanced or not on this display) -->
@@ -1034,7 +1078,7 @@
                           Visibility="{Binding IsVisible, Converter={StaticResource BoolToVisibility}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="42" />
-                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="146" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="52" />
                         </Grid.ColumnDefinitions>
@@ -1050,7 +1094,7 @@
                                 AutomationProperties.Name="{Binding Name}" />
                         <TextBlock x:Name="SettingPercent" Grid.Column="3" Text="{Binding PercentText}" Style="{StaticResource Figure}"
                                    Visibility="Collapsed" />
-                        <ComboBox x:Name="SettingChoice" Grid.Column="2" HorizontalAlignment="Left" MinWidth="220" ItemsSource="{Binding Options}"
+                        <ComboBox x:Name="SettingChoice" Grid.Column="2" HorizontalAlignment="Left" MinWidth="140" ItemsSource="{Binding Options}"
                                   SelectedItem="{Binding Selected, Mode=TwoWay}" Visibility="Collapsed" AutomationProperties.Name="{Binding Name}" />
                         <TextBlock x:Name="SettingFixed" Grid.Column="2" Text="{Binding FixedText}"
                                    Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Visibility="Collapsed"
@@ -1241,13 +1285,13 @@
                         </StackPanel>
                     </DockPanel>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="12,0,22,16">
-                <app:ColumnsPanel MinColumnWidth="560" MaxColumns="2">
+                <app:ColumnsPanel MinColumnWidth="460" MaxColumns="2">
 
                     <!-- Name, color, which display the values come from -->
                     <Border Style="{StaticResource Card}">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="146" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
@@ -1466,7 +1510,7 @@
                             <StackPanel Visibility="{Binding ShowsRowsSkeleton, Converter={StaticResource BoolToVisibility}}">
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="92" Height="12" HorizontalAlignment="Left" />
@@ -1474,7 +1518,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="78" Height="12" HorizontalAlignment="Left" />
@@ -1482,7 +1526,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="70" Height="12" HorizontalAlignment="Left" />
@@ -1490,7 +1534,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="110" Height="12" HorizontalAlignment="Left" />
@@ -1498,7 +1542,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="80" Height="12" HorizontalAlignment="Left" />
@@ -1506,7 +1550,7 @@
                                 </Grid>
                                 <Grid Height="34" Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="42" /><ColumnDefinition Width="146" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
                                     <Border Style="{StaticResource Bone}" Width="30" Height="30" CornerRadius="9" HorizontalAlignment="Left" />
                                     <Border Grid.Column="1" Style="{StaticResource Bone}" Width="96" Height="12" HorizontalAlignment="Left" />
@@ -1721,14 +1765,14 @@
         </Grid>
 
         <!-- Apps view: programs on the left, one column per display of this computer; drag a program to the display it opens on -->
-        <app:AppsView Grid.Row="3" DataContext="{Binding AppsTab}"
+        <app:AppsView Grid.Row="3" Grid.Column="1" DataContext="{Binding AppsTab}"
                       Visibility="{Binding DataContext.IsAppsTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}" />
 
-        <app:PresenceView Grid.Row="3" DataContext="{Binding Phone.Presence}"
+        <app:PresenceView Grid.Row="3" Grid.Column="1" DataContext="{Binding Phone.Presence}"
                           Visibility="{Binding DataContext.IsPresenceTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}" />
 
         <!-- Shortcuts view (global shortcuts are paused while it is shown): one card per category -->
-        <Grid x:Name="ShortcutsView" Grid.Row="3" DataContext="{Binding ShortcutEditor}"
+        <Grid x:Name="ShortcutsView" Grid.Row="3" Grid.Column="1" DataContext="{Binding ShortcutEditor}"
               Visibility="{Binding DataContext.IsShortcutsTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -1737,7 +1781,7 @@
             </Grid.RowDefinitions>
             <StackPanel Margin="22,0,22,12">
                 <!-- Which display these shortcuts are for (pick another on the Displays view) -->
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,6" Visibility="{Binding HasDisplayName, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,6" Visibility="{Binding HasDisplayName, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock Text="&#xE7F4;" Style="{StaticResource Glyph}" FontSize="15" Margin="0,1,10,0" />
                     <TextBlock Text="{Binding Heading}" FontSize="16" FontWeight="SemiBold" />
                 </StackPanel>
@@ -1895,7 +1939,7 @@
         </Grid>
 
         <!-- Settings of the app itself (gear): interface color, appearance, linked apps. Previewed at once, kept with Save. -->
-        <Grid x:Name="SettingsView" Grid.Row="3" DataContext="{Binding Interface}"
+        <Grid x:Name="SettingsView" Grid.Row="3" Grid.Column="1" DataContext="{Binding Interface}"
               Visibility="{Binding DataContext.IsSettingsTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -1912,7 +1956,7 @@
                 </WrapPanel></Border>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,0,22,8">
               <StackPanel MaxWidth="1600">
-                <app:ColumnsPanel MinColumnWidth="620" MaxColumns="2"
+                <app:ColumnsPanel MinColumnWidth="390" MaxColumns="2" Gap="16"
                                   Visibility="{Binding DataContext.IsSettingsGeneral, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
                     <!-- Language of the app -->
                     <Border Style="{StaticResource Card}" DataContext="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
@@ -1931,151 +1975,6 @@
                                 <StackPanel Margin="0,0,16,0">
                                     <TextBlock Text="Language of the app" FontWeight="SemiBold" FontSize="14" />
                                     <TextBlock Style="{StaticResource Hint}" Margin="0,3,0,0" Text="Applies at once. Messages the app writes while it works may still appear in English." TextWrapping="Wrap" />
-                                </StackPanel>
-                            </DockPanel>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Everything that turns on with a switch, in one place (each one is also on its own page) -->
-                    <Border Style="{StaticResource Card}" DataContext="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
-                        <StackPanel>
-                        <Border Style="{StaticResource CardHeader}">
-                            <DockPanel>
-                                <Border Style="{StaticResource IconTile}">
-                                    <TextBlock Text="&#xE713;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <TextBlock Text="Quick switches" Style="{StaticResource CardTitle}" />
-                            </DockPanel>
-                        </Border>
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding StartWithWindows, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Start with Windows" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE7E8;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Start with Windows" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="Opens in the tray when you sign in." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Updates.AutoCheck, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Check for updates automatically" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE895;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Check for updates automatically" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="Looks for a new version every few hours; it never installs by itself." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding LinkedAppsEnabled, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Linked apps switch profiles" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE71D;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Linked apps switch profiles" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="A profile turns on while one of its programs is in front." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Phone.SyncProfiles, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Sync profiles between computers" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE895;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Sync profiles between computers" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="Profiles are kept the same on the computers of the group: the newest change of each profile wins. Shortcuts stay personal." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Phone.Enabled, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Allow control from the network" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE839;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Allow control from the network" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="Needed by phones and by your other computers." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Phone.FirewallOn, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Allow on home networks only" ToolTip="Allow on home networks only" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE72E;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Windows Firewall" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="{Binding Phone.FirewallStatus}" />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Share.Enabled, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Share mouse and keyboard" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE962;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Share mouse and keyboard" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="Keep going on your other computer past the edge of the screen." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Phone.PhoneInput, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Phone as mouse and keyboard" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE8EA;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Phone as mouse and keyboard" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="A paired phone moves the pointer and types here." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Phone.PhoneRemote, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Phone as remote" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE7E8;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Phone as remote" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="A paired phone opens and closes programs and turns this computer off." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Phone.SharedClipboard, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Shared clipboard" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE8C8;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Shared clipboard" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="Text copied on one device is copied on the others of the group." />
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
-                            <DockPanel>
-                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding Phone.PhoneWebPage, Mode=TwoWay}"
-                                              VerticalAlignment="Center" AutomationProperties.Name="Web page for phones without the app" />
-                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE774;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
-                                </Border>
-                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Web page for phones without the app" FontWeight="SemiBold" FontSize="14" />
-                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="A browser cannot encrypt on a plain address, so this page is NOT encrypted. Leave it off unless you need it; the app always is." />
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
@@ -2123,7 +2022,7 @@
                                 <Border Style="{StaticResource IconTile}">
                                     <TextBlock Text="&#xE71D;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Linked apps" Style="{StaticResource CardTitle}" />
+                                <TextBlock Text="Profiles" Style="{StaticResource CardTitle}" />
                             </DockPanel>
                         </Border>
                             <DockPanel>
@@ -2135,11 +2034,23 @@
                                                Text="A profile turns on while one of its linked programs is in front. Off: profiles change only by hand." />
                                 </StackPanel>
                             </DockPanel>
+                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
+                            <DockPanel>
+                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding DataContext.Phone.SyncProfiles, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
+                                              VerticalAlignment="Center" AutomationProperties.Name="Sync profiles between computers" />
+                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
+                                    <TextBlock Text="&#xE895;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
+                                </Border>
+                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Sync profiles between computers" FontWeight="SemiBold" FontSize="14" />
+                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="Profiles are kept the same on the computers of the group: the newest change of each profile wins. Shortcuts stay personal." />
+                                </StackPanel>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 
                 </app:ColumnsPanel>
-                <app:ColumnsPanel MinColumnWidth="620" MaxColumns="2"
+                <app:ColumnsPanel MinColumnWidth="390" MaxColumns="2" Gap="16"
                                   Visibility="{Binding DataContext.IsSettingsAppearance, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
                     <!-- Interface color: the hue of the window's ground -->
                     <Border Style="{StaticResource Card}">
@@ -2287,7 +2198,7 @@
                     </Border>
 
                 </app:ColumnsPanel>
-                <app:ColumnsPanel MinColumnWidth="620" MaxColumns="2"
+                <app:ColumnsPanel MinColumnWidth="390" MaxColumns="2" Gap="16"
                                   Visibility="{Binding DataContext.IsSettingsDevices, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
                     <!-- Devices: how things connect. Each way has its own card (saved at once) -->
                     <Border Style="{StaticResource Card}" DataContext="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
@@ -2316,7 +2227,34 @@
                                 </TextBlock>
                             </StackPanel>
                         </DockPanel>
-
+                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
+                        <StackPanel DataContext="{Binding Phone}">
+                            <DockPanel>
+                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding FirewallOn, Mode=TwoWay}"
+                                              VerticalAlignment="Center" AutomationProperties.Name="Allow on home networks only" ToolTip="Allow on home networks only" />
+                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
+                                    <TextBlock Text="&#xE72E;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
+                                </Border>
+                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Windows Firewall" FontWeight="SemiBold" FontSize="14" />
+                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="{Binding FirewallStatus}" />
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,12,0,12" />
+                        <StackPanel DataContext="{Binding Phone}">
+                            <DockPanel>
+                                <ToggleButton DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding PhoneWebPage, Mode=TwoWay}"
+                                              VerticalAlignment="Center" AutomationProperties.Name="Web page for phones without the app" />
+                                <Border DockPanel.Dock="Left" Style="{StaticResource IconTile}" Margin="0,0,12,0" VerticalAlignment="Center">
+                                    <TextBlock Text="&#xE774;" Style="{StaticResource Glyph}" HorizontalAlignment="Center" />
+                                </Border>
+                                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Web page for phones without the app" FontWeight="SemiBold" FontSize="14" />
+                                    <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap" Text="A browser cannot encrypt on a plain address, so this page is NOT encrypted. Leave it off unless you need it; the app always is." />
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -2631,7 +2569,7 @@
                     </Border>
 
                 </app:ColumnsPanel>
-                <app:ColumnsPanel MinColumnWidth="620" MaxColumns="2"
+                <app:ColumnsPanel MinColumnWidth="390" MaxColumns="2" Gap="16"
                                   Visibility="{Binding DataContext.IsSettingsMonitors, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
                     <!-- Shared monitor settings: the project's database, and files of learned settings -->
                     <Border Style="{StaticResource Card}" DataContext="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
@@ -2697,7 +2635,7 @@
                         </StackPanel>
                     </Border>
                 </app:ColumnsPanel>
-                <app:ColumnsPanel MinColumnWidth="620" MaxColumns="2"
+                <app:ColumnsPanel MinColumnWidth="390" MaxColumns="2" Gap="16"
                                   Visibility="{Binding DataContext.IsSettingsUpdates, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
                     <!-- Updates: look at GitHub's latest release; installing is always one click of yours -->
                     <Border Style="{StaticResource Card}" DataContext="{Binding DataContext.Updates, RelativeSource={RelativeSource AncestorType=Window}}">
@@ -2744,7 +2682,7 @@
                     </Border>
 
                 </app:ColumnsPanel>
-                <app:ColumnsPanel MinColumnWidth="620" MaxColumns="2"
+                <app:ColumnsPanel MinColumnWidth="390" MaxColumns="2" Gap="16"
                                   Visibility="{Binding DataContext.IsSettingsAbout, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
                     <!-- About -->
                     <Border Style="{StaticResource Card}" DataContext="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
@@ -2814,7 +2752,7 @@
                                                                     Command="{Binding DataContext.OpenFeaturePageCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                     CommandParameter="{Binding Page}"
                                                                     Visibility="{Binding HasPage, Converter={StaticResource BoolToVisibility}}" ToolTip="Open its settings" />
-                                                            <TextBlock TextTrimming="CharacterEllipsis">
+                                                            <TextBlock TextWrapping="Wrap">
                                                                 <Run Text="{Binding Title, Mode=OneWay}" FontWeight="SemiBold" />
                                                                 <Run Text="·" Foreground="{StaticResource MutedBrush}" />
                                                                 <Run Text="{Binding Text, Mode=OneWay}" Foreground="{StaticResource MutedBrush}" />
@@ -2853,7 +2791,7 @@
         </Grid>
 
         <!-- Learn settings: a guided search for settings the app does not know yet, on the selected display -->
-        <Grid x:Name="LearnView" Grid.Row="3" DataContext="{Binding Learn}"
+        <Grid x:Name="LearnView" Grid.Row="3" Grid.Column="1" DataContext="{Binding Learn}"
               Visibility="{Binding DataContext.IsLearnTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -3251,37 +3189,6 @@
             </Border>
         </Grid>
 
-        <!-- Status: what the last action did. Confirmations fade after a few seconds; problems stay in the error color. -->
-        <Border Grid.Row="4" Padding="20,8" MinHeight="34" Background="{StaticResource PanelBrush}" CornerRadius="0,0,13,13"
-                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
-            <StackPanel Orientation="Horizontal">
-                <Ellipse x:Name="StatusDot" Width="7" Height="7" Margin="0,0,10,0" VerticalAlignment="Center">
-                    <Ellipse.Style>
-                        <Style TargetType="Ellipse">
-                            <Setter Property="Fill" Value="#4CD97B" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding StatusIsError}" Value="True">
-                                    <Setter Property="Fill" Value="{StaticResource ErrorBrush}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Ellipse.Style>
-                </Ellipse>
-                <TextBlock x:Name="StatusText" Text="{Binding Status}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                           FontSize="12">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding StatusIsError}" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource ErrorBrush}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-            </StackPanel>
-        </Border>
     </Grid>
     </Border>
     </Grid>

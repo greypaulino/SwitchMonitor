@@ -439,17 +439,31 @@ public sealed class MonitorViewModel : ObservableObject
                 report($"{Name} is available again.", true);
                 await EnsureLoadedAsync();
                 Raise(nameof(Name));
-                // Another computer handed the display back by the standard code: its menu still shows the other port. Sending
-                // this computer's own input again (the vendor command) refreshes it (08/11/2026, LG 29WK600 from an AMD PC).
-                if (Device.ResendsInputOnReturn && this.inputs.HomeInput(this) is int home && Device.Inputs.Contains(home))
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(1.5));
-                    if (!stopped && !unavailable)
-                        await SwitchToAsync(home, $"menu corrected ({Device.DescribeInput(home)} sent again)");
-                }
+                await CorrectInputAfterHandoverAsync();
             }
         }
         finally { watching = false; }
+    }
+
+    /// <summary>
+    /// Another computer handed the display back by the standard code (an AMD PC can only use that one): the picture is here, but
+    /// the LG still believes its old port is selected, so there is no sound and its menu shows that port. Sending its own input
+    /// command for the input it reports now fixes both. Nothing remembered is used: this computer may be on any of its ports.
+    /// </summary>
+    private async Task CorrectInputAfterHandoverAsync()
+    {
+        if (!Device.ResendsInputOnReturn) return;
+        await Task.Delay(TimeSpan.FromSeconds(1.5));
+        if (stopped || unavailable) return;
+        if (await Task.Run(Device.TryReadInputOnce) is not int shown || !Device.Inputs.Contains(shown)) return;
+        // An old reading that names the other computer's kind of port would send the display away.
+        if (Core.Diagnostics.BuiltInProbe.InputFitsConnector(Core.Diagnostics.BuiltInProbe.ConnectorOf(Device.Identity.GdiName), shown) == false) return;
+        if (this.inputs.HomeInput(this) != shown)
+        {
+            this.inputs.ForgetHomeInput(this);
+            this.inputs.LearnHomeInput(this, shown);
+        }
+        await SwitchToAsync(shown, $"menu and sound corrected ({Device.DescribeInput(shown)} sent again)");
     }
 
     /// <summary>Re-reads every control (after a scene or a change made on the monitor's own menu).</summary>

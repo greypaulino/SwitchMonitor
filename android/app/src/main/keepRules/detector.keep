@@ -1,0 +1,6 @@
+# The person detector (MediaPipe) is reached from native code and by reflection: nothing of it may be renamed or removed.
+-keep class com.google.mediapipe.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-keep class com.google.protobuf.** { *; }
+-keep class com.google.common.flogger.** { *; }
+-dontwarn com.google.**
