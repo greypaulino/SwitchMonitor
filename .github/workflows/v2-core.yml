@@ -34,6 +34,7 @@ jobs:
       - name: Check for third-party packages
         shell: pwsh
         run: |
-          $refs = Get-ChildItem -Recurse -Include *.csproj -Path src, tests | Select-String -Pattern '<PackageReference'
-          if ($refs) { $refs; throw 'v2 must not depend on third-party packages.' }
-          'No package references.'
+          $refs = Get-ChildItem -Recurse -Include *.csproj -Path src, tests | Select-String -Pattern '<PackageReference' |
+            Where-Object { $_.Line -notmatch 'Include="Microsoft\.ML\.OnnxRuntime"' }   # runs the camera's models
+          if ($refs) { $refs; throw 'v2 must not depend on other third-party packages.' }
+          'No package references besides ONNX Runtime.'
