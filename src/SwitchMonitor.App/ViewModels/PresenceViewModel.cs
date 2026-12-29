@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using SwitchMonitor.Core;
 using SwitchMonitor.Core.Vcp;
@@ -159,9 +159,13 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
     private readonly Services.PcCameraWatch webcam;
     private string webcamStatus = "";
 
-    public void OnCamera(string phoneId, bool here, int awaySeconds = 0)
+    // The phones and tablets watching: who each one is and what it saw last (shown under the switch).
+    private readonly Dictionary<string, (string Name, bool Here, int? Percent)> others = [];
+
+    public void OnCamera(string phoneId, bool here, int awaySeconds = 0, string? device = null, int? percent = null)
     {
         var now = DateTime.UtcNow;
+        if (device is not null) others[phoneId] = (device, here, percent);
         cameras[phoneId] = (now, here);
         heard = now;
         // Seen by any of them is here.
@@ -170,6 +174,7 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
         atComputer = seen;
         if (seen) { armed = true; Back(); }
         Refresh();
+        Raise(nameof(CameraStatus));
     }
 
     /// <summary>This computer's own camera watches the desk, with or without a phone or tablet doing it too.</summary>
@@ -194,7 +199,20 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string CameraStatus => webcamStatus.Split('|') is [var text, var percent] ? $"{Loc.T(text)} {percent}%" : Loc.T(webcamStatus);
+    /// <summary>A line for each camera watching: which device it is, whether it sees someone, and how much of its picture they fill.</summary>
+    public string CameraStatus
+    {
+        get
+        {
+            string own = webcamStatus.Split('|') is [var text, var percent] ? $"{Loc.T(text)} {percent}%" : Loc.T(webcamStatus);
+            var lines = others.Where(o => cameras.TryGetValue(o.Key, out var seen) && (DateTime.UtcNow - seen.At).TotalSeconds < 45)
+                .OrderBy(o => o.Value.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Select(o => $"{o.Value.Name}: {Loc.T(o.Value.Here ? "Someone is at the desk." : "Nobody near the desk.")}" + (o.Value.Percent is { } p ? $" {p}%" : ""))
+                .ToList();
+            if (own.Length > 0) lines.Insert(0, $"{Loc.T("This computer")}: {own}");
+            return string.Join(Environment.NewLine, lines);
+        }
+    }
 
     // ---- Air brightness: a gesture in front of this computer's camera ----
 
@@ -333,7 +351,9 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
     /// <summary>A phone or tablet stopped watching with its camera.</summary>
     public void OnOff(string phoneId)
     {
+        others.Remove(phoneId);
         if (!cameras.Remove(phoneId)) return;
+        Raise(nameof(CameraStatus));
         if (Watched) return;   // another camera still watches
         Lose();
     }
@@ -377,6 +397,7 @@ public sealed class PresenceViewModel : ObservableObject, IDisposable
     {
         Raise(nameof(Status));
         Raise(nameof(Detail));
+        Raise(nameof(CameraStatus));
     }
 
     // ---- The displays. Written straight to each one: no chain, no profile and no setting learns the dimmed level. ----

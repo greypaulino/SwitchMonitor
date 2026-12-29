@@ -2,7 +2,7 @@
 ; 1.x updater (which looks for SwitchMonitor-Setup-<version>.exe + SHA256.json) can update to this version by itself.
 ; Build with run-installer.ps1 (passes AppVersion, SourceDir and OutputDir).
 #ifndef AppVersion
-#define AppVersion "2.2.0"
+#define AppVersion "2.2.1"
 #endif
 #ifndef SourceDir
 #define SourceDir SourcePath + "..\results\release-" + AppVersion + "\publish"

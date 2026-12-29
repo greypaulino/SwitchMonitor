@@ -177,6 +177,11 @@ fun ScreenTab(ui: RemoteUi) {
             pairing -> slave.isNotEmpty() && !computerDrives && (slave == SELF || slave in ui.devices || selected != null)
             else -> chosen.isNotEmpty() && (mine || selected != null)
         }
+        // Another phone or tablet is shown or driven only after this device's own lock: nothing is asked over there.
+        fun proven(what: String, next: () -> Unit) {
+            val activity = context as? com.greypaulino.switchmonitor.MainActivity
+            if (activity == null) next() else activity.proveOwner(what, next)
+        }
         fun go() {
             when {
                 sharing -> MirrorService.stop(context)
@@ -184,15 +189,22 @@ fun ScreenTab(ui: RemoteUi) {
                 pairing && slave == SELF -> (context as? com.greypaulino.switchmonitor.MainActivity)?.shareScreen(master, nameOf(master))
                 pairing && master !in ui.devices -> Unit
                 pairing -> {
-                    ExternalMonitor.drive(master, slave, if (slave in ui.devices) null else selected, control)
-                    driving = master
-                    Remote.notice("Asked ${nameOf(master)} to " + (if (control) "control " else "mirror ") + nameOf(slave) + ".")
+                    val screen = if (slave in ui.devices) null else selected
+                    val from = master
+                    val to = slave
+                    fun ask() {
+                        ExternalMonitor.drive(from, to, screen, control)
+                        driving = from
+                        Remote.notice("Asked ${nameOf(from)} to " + (if (control) "control " else "mirror ") + nameOf(to) + ".")
+                    }
+                    proven("${nameOf(from)} on ${nameOf(to)}", ::ask)
                 }
                 mine -> { askedBy = ""; (context as? com.greypaulino.switchmonitor.MainActivity)?.shareScreen(chosen, chosenName) }
                 else -> selected?.let {
                     if (control && !isDevice) Remote.aim(chosen)   // the mouse under the picture acts on this computer
                     // Asked at full size, not the size of this screen: zooming in has to stay sharp.
-                    ExternalMonitor.start(chosen, it, 2560)
+                    if (isDevice) { val target = chosen; proven("Show ${nameOf(target)} here") { ExternalMonitor.start(target, it, 2560) } }
+                    else ExternalMonitor.start(chosen, it, 2560)
                 }
             }
         }

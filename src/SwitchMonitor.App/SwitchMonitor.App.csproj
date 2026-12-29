@@ -13,7 +13,12 @@
     <AssemblyName>SwitchMonitor</AssemblyName>
     <RootNamespace>SwitchMonitor.App</RootNamespace>
     <ApplicationIcon>..\..\monitor-switch.ico</ApplicationIcon>
-    <Version>2.2.0</Version>
+    <Version>2.2.1</Version>
+  </PropertyGroup>
+
+  <!-- Test builds only (prueba.ps1): another computer of the group may send a new exe and replace this one. -->
+  <PropertyGroup Condition="'$(TestBuild)' == 'true'">
+    <DefineConstants>$(DefineConstants);TEST_UPDATES</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

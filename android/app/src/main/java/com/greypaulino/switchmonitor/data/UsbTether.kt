@@ -64,24 +64,29 @@ object UsbTether {
         clear(context)
         val page = listOf("android.settings.TETHER_SETTINGS", android.provider.Settings.ACTION_WIRELESS_SETTINGS)
         val starter = MirrorControl.service() ?: context
-        for (action in page) if (runCatching { starter.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
+        for (action in page) if (runCatching { starter.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) {
+            android.util.Log.i("UsbTether", "opened $action to switch tethering ${if (on) "on" else "off"}")
+            return
+        }
+        android.util.Log.w("UsbTether", "no tethering page could be opened")
     }
 
     /** One look at the Settings window in front: finds the "USB tethering" row and its switch, and turns it on. */
     fun work(service: AccessibilityService) {
         if (armedUntil == 0L) return
         if (SystemClock.elapsedRealtime() > armedUntil) { armedUntil = 0; return }
-        val root = service.rootInActiveWindow ?: return
-        if (!isSettings(root.packageName)) return
-        val row = find(root) ?: run { scroll(root); return }   // some phones have the row further down the page
-        val toggle = switchOf(row) ?: return
+        val root = service.rootInActiveWindow ?: run { android.util.Log.i("UsbTether", "no window to read yet"); return }
+        if (!isSettings(root.packageName)) { android.util.Log.i("UsbTether", "in front: ${root.packageName}"); return }
+        val row = find(root) ?: run { android.util.Log.i("UsbTether", "row not found yet"); scroll(root); return }   // some phones have the row further down the page
+        val toggle = switchOf(row) ?: run { android.util.Log.i("UsbTether", "row without a switch: ${row.text}"); return }
         armedUntil = 0
         // Some makers' switch does not say whether it is on; Android's USB state does.
         val on = if (toggle.isCheckable) toggle.isChecked else state(service).second
         if (on != wanted) {
             val target = if (toggle.isClickable) toggle else generateSequence(toggle.parent) { it.parent }.take(4).firstOrNull { it.isClickable } ?: toggle
-            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }
+            val done = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            android.util.Log.i("UsbTether", "clicked the switch (${target.className}): $done")
+        } else android.util.Log.i("UsbTether", "the switch already was ${if (on) "on" else "off"}")
         // Back to where the person was: Back until Settings is no longer the window in front (the page may be a few levels deep).
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         var presses = 0

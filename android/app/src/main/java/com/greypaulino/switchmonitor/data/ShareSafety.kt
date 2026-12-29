@@ -18,12 +18,20 @@ object ShareSafety {
 
     private fun prefs(context: Context) = context.getSharedPreferences("switchmonitor", Context.MODE_PRIVATE)
 
-    fun trusted(context: Context, device: String): Boolean = prefs(context).getStringSet(TRUSTED, emptySet())!!.contains(device)
+    private const val REFUSED = "autoShareOff"
+
+    /** A device of the group may start sharing by itself unless the person turned that off here: who asks proves who they are there. */
+    fun trusted(context: Context, device: String): Boolean {
+        if (prefs(context).getStringSet(REFUSED, emptySet())!!.contains(device)) return false
+        return MyDevices.isMember(device) || prefs(context).getStringSet(TRUSTED, emptySet())!!.contains(device)
+    }
 
     fun trust(context: Context, device: String, on: Boolean) {
         val set = prefs(context).getStringSet(TRUSTED, emptySet())!!.toMutableSet()
         if (on) set.add(device) else set.remove(device)
-        prefs(context).edit().putStringSet(TRUSTED, set).apply()
+        val refused = prefs(context).getStringSet(REFUSED, emptySet())!!.toMutableSet()
+        if (on) refused.remove(device) else refused.add(device)
+        prefs(context).edit().putStringSet(TRUSTED, set).putStringSet(REFUSED, refused).apply()
     }
 
     class Entry(val at: Long, val computer: String, val seconds: Long)   // seconds < 0: still going, or cut short

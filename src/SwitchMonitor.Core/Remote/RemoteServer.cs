@@ -180,6 +180,7 @@ public sealed class RemoteServer : IDisposable
     public event Action<string, string, DateTimeOffset>? PairRequested;
 
     private DateTimeOffset lastPairRequest = DateTimeOffset.MinValue;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<IPAddress, (DateTimeOffset Since, int Count)> pairRequests = new();
 
     /// <summary>A connected computer asked this one to forget it (it was removed over there): its device id.</summary>
     public event Action<string>? ComputerForgot;
@@ -450,6 +451,14 @@ public sealed class RemoteServer : IDisposable
                     if (asked - lastPairRequest < TimeSpan.FromSeconds(4))
                     {
                         await SendAsync(socket, sending, Error("A pairing request was just made. Wait a few seconds and try again."));
+                        continue;
+                    }
+                    // One address cannot keep making the code window come up.
+                    var seen = pairRequests.AddOrUpdate(remote.Address, (asked, 1), (_, was) => asked - was.Since > TimeSpan.FromMinutes(10) ? (asked, 1) : (was.Since, was.Count + 1));
+                    if (seen.Count > 5)
+                    {
+                        await SendAsync(socket, sending, Error("Too many pairing requests from this device. Try again in a few minutes."));
+                        errors++;
                         continue;
                     }
                     lastPairRequest = asked;

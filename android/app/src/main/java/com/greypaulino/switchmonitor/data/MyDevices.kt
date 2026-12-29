@@ -100,6 +100,18 @@ internal object MyDevices {
 
     @Synchronized fun inGroup() = id != null
 
+    /**
+     * The key of what the group's phones send to the whole network: only members can work it out (the founder's public key is in
+     * their certificates, never in those messages). It hides names and ids; who sent what is still proven by signature.
+     */
+    @Synchronized fun broadcastKey(): ByteArray {
+        val eco = id ?: ""
+        val founder = certs.values.firstOrNull { c ->
+            runCatching { MessageDigest.getInstance("SHA-256").digest(Base64.decode(c.key, Base64.NO_WRAP)).joinToString("") { "%02x".format(it) }.startsWith(eco) }.getOrDefault(false)
+        }?.key ?: ""
+        return MessageDigest.getInstance("SHA-256").digest("switchmonitor-direct|$eco|$founder".toByteArray(Charsets.UTF_8))
+    }
+
     /** The computers of the group other than this one (their address is found by search). */
     @Synchronized fun computers(): List<Member> = certs.values.filter { it.isComputer && active(it) }.sortedBy { it.name.lowercase() }
 
@@ -158,13 +170,26 @@ internal object MyDevices {
     // ---- Joining, with the code a computer of the group shows ----
 
     /** What this phone sends instead of the code itself. */
-    fun enrollProof(code: String, nonce: String, binding: String = ""): String = hmac(code, "enroll:$nonce:$deviceId:$publicKey" + (if (binding.isNotEmpty()) ":$binding" else ""))
+    fun enrollProof(code: String, nonce: String, binding: String = ""): String = hmac(stretch(code, nonce, binding), "enroll:$nonce:$deviceId:$publicKey" + (if (binding.isNotEmpty()) ":$binding" else ""))
 
     /** What the computer must answer, to show it knew the code. */
-    fun enrollAnswer(code: String, nonce: String, approver: String, ecosystem: String, binding: String = ""): String = hmac(code, "approver:$nonce:$deviceId:$approver:$ecosystem" + (if (binding.isNotEmpty()) ":$binding" else ""))
+    fun enrollAnswer(code: String, nonce: String, approver: String, ecosystem: String, binding: String = ""): String = hmac(stretch(code, nonce, binding), "approver:$nonce:$deviceId:$approver:$ecosystem" + (if (binding.isNotEmpty()) ":$binding" else ""))
 
-    private fun hmac(key: String, text: String): String {
-        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256")) }
+    /** The code as a key that is slow to compute, so it cannot be guessed from a proof while it lasts (PBKDF2, one block; as on the computer). */
+    private fun stretch(code: String, nonce: String, binding: String): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(code.toByteArray(Charsets.UTF_8), "HmacSHA256")) }
+        mac.update("enroll:$nonce:$binding".toByteArray(Charsets.UTF_8))
+        var u = mac.doFinal(byteArrayOf(0, 0, 0, 1))
+        val key = u.copyOf()
+        repeat(199_999) {
+            u = mac.doFinal(u)
+            for (i in key.indices) key[i] = (key[i].toInt() xor u[i].toInt()).toByte()
+        }
+        return key
+    }
+
+    private fun hmac(key: ByteArray, text: String): String {
+        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
         return Base64.encodeToString(mac.doFinal(text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
     }
 
@@ -174,7 +199,7 @@ internal object MyDevices {
         if (id != null || newId.length != 32) return false
         id = newId
         certs.clear(); revoked.clear(); naming = null
-        mergeLocked(payload.optJSONArray("members"), payload.optJSONArray("revoked"))
+        mergeLocked(payload.optJSONArray("members"), payload.optJSONArray("revoked"), trusted = true)
         mergeName(payload.optJSONObject("name"))
         val mine = certs[deviceId]
         if (mine == null || !active(mine) || mine.key != publicKey) {
@@ -206,7 +231,7 @@ internal object MyDevices {
     /** Takes in the members and revocations another member sent (each one checked). The phone leaves by itself when it was taken out. */
     @Synchronized fun merge(members: JSONArray?, revocations: JSONArray?, named: JSONObject? = null) {
         if (id == null) return
-        val changed = mergeLocked(members, revocations)
+        val changed = mergeLocked(members, revocations, trusted = false)
         if (mergeName(named) || changed) save()
         val mine = certs[deviceId]
         if (mine != null && !active(mine)) { id = null; naming = null; certs.clear(); revoked.clear(); save() }
@@ -220,7 +245,10 @@ internal object MyDevices {
 
     private fun active(c: Member) = revoked[c.deviceId]?.let { c.at > it.at } ?: true
 
-    private fun mergeLocked(members: JSONArray?, revocations: JSONArray?): Boolean {
+    private fun removed(device: String) = certs[device]?.let { !active(it) } == true
+
+    /** [trusted]: this phone's own store and what the approving computer sent with the code. From a member, nothing signed by a removed computer is taken, whatever its date. */
+    private fun mergeLocked(members: JSONArray?, revocations: JSONArray?, trusted: Boolean): Boolean {
         val pendingCerts = (0 until (members?.length() ?: 0)).mapNotNull { Member.from(members?.optJSONObject(it)) }.toMutableList()
         val pendingRevs = (0 until (revocations?.length() ?: 0)).mapNotNull { Revoked.from(revocations?.optJSONObject(it)) }.toMutableList()
         var any = false
@@ -228,14 +256,14 @@ internal object MyDevices {
         while (progress) {
             progress = false
             for (c in pendingCerts.toList()) {
-                if (!certChecks(c)) continue
+                if (!trusted && removed(c.issuer) || !certChecks(c)) continue
                 pendingCerts.remove(c)
                 if ((certs[c.deviceId]?.at ?: Long.MIN_VALUE) >= c.at) continue
                 certs[c.deviceId] = c
                 any = true; progress = true
             }
             for (r in pendingRevs.toList()) {
-                if (!revocationChecks(r)) continue
+                if (!trusted && r.issuer != r.deviceId && removed(r.issuer) || !revocationChecks(r)) continue
                 pendingRevs.remove(r)
                 if ((revoked[r.deviceId]?.at ?: Long.MIN_VALUE) >= r.at) continue
                 revoked[r.deviceId] = r
@@ -277,7 +305,7 @@ internal object MyDevices {
             val saved = o.optString("id")
             if (saved.length != 32) return
             id = saved
-            mergeLocked(o.optJSONArray("members"), o.optJSONArray("revoked"))
+            mergeLocked(o.optJSONArray("members"), o.optJSONArray("revoked"), trusted = true)
             mergeName(o.optJSONObject("name"))
             val mine = certs[deviceId]
             if (mine == null || mine.key != publicKey) { id = null; certs.clear(); revoked.clear() }

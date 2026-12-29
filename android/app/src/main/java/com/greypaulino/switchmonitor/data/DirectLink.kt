@@ -39,6 +39,7 @@ internal object DirectLink {
     private val links = ConcurrentHashMap<String, Link>()
     private val connecting = ConcurrentHashMap<String, LinkedBlockingQueue<String>>()
     private var server: ServerSocket? = null
+    private val greeting = java.util.concurrent.Semaphore(8)
 
     /** What arrives: the member it comes from and the message. */
     @Volatile var received: (String, JSONObject) -> Unit = { _, _ -> }
@@ -85,8 +86,13 @@ internal object DirectLink {
         thread(name = "DirectServer", isDaemon = true) {
             while (!socket.isClosed) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: continue
+                // Only a few can be introducing themselves at once, each with limited time: nobody can pile up threads here.
+                if (!greeting.tryAcquire()) { runCatching { client.close() }; continue }
                 thread(name = "DirectAccept", isDaemon = true) {
+                    val guard = java.util.Timer(true).apply { schedule(object : java.util.TimerTask() { override fun run() { runCatching { client.close() } } }, 10_000) }
                     val link = runCatching { accept(client) }.getOrNull()
+                    guard.cancel()
+                    greeting.release()
                     if (link == null) runCatching { client.close() } else synchronized(this) { start(link) }
                 }
             }

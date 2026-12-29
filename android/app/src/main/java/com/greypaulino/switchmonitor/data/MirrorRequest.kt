@@ -41,7 +41,9 @@ object MirrorRequest {
             if (front != null) front.answerScreenRequest()
             else {
                 // The accessibility service may start the app from the background; the notification stays as the way in if it could not.
-                notify(context.applicationContext, shown)
+                // A notification only when somebody has to touch the phone.
+                if (service == null || !mayStartAlone(context, device)) notify(context.applicationContext, shown)
+                else Handler(Looper.getMainLooper()).postDelayed({ if (synchronized(this) { pending != null }) notify(context.applicationContext, shown) }, 4_000)
                 val from = MirrorControl.service() ?: context.applicationContext
                 runCatching { from.startActivity(Intent(from, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
             }

@@ -110,6 +110,12 @@ public sealed class FileTransfer
 
     private const long MaxUpdate = 500L * 1024 * 1024;
     private static string UpdateFolder => Path.Combine(AppPaths.DataDirectory, "test-update");
+    // A release never replaces itself with what it is sent (that file is not signed): there it is just a file in Downloads.
+#if TEST_UPDATES
+    private static readonly bool AcceptsTestBuilds = true;
+#else
+    private static readonly bool AcceptsTestBuilds = false;
+#endif
 
     /// <summary>A build of SwitchMonitor itself for that kind of device: it is offered there as a new version, not saved as a file.</summary>
     private static bool IsTestBuild(FileInfo file, bool toPhone) => toPhone
@@ -215,6 +221,8 @@ public sealed class FileTransfer
                 }
                 return;
             }
+
+            if (purpose == "update" && !AcceptsTestBuilds) purpose = "file";
 
             if (purpose == "update")
             {

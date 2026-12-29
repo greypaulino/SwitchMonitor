@@ -158,7 +158,7 @@ object CameraWatch {
     }
 
     /** [away]: seconds since a face was last seen. */
-    private fun tell(here: Boolean, away: Int = 0) = Remote.tellAll(JSONObject().put("type", "presence").put("on", true).put("here", here).put("away", away).toString())
+    private fun tell(here: Boolean, away: Int = 0) = Remote.tellAll(JSONObject().put("type", "presence").put("on", true).put("here", here).put("away", away).put("fills", _fills.value).toString())
 
     /** One look through the front camera: true a face, false none, null the camera gave no pictures. */
     @SuppressLint("MissingPermission")

@@ -108,6 +108,7 @@ public sealed class Ecosystem
     private string? id;
     private GroupNaming? naming;
     private int failures;
+    private int locks;
     private DateTimeOffset lockedUntil = DateTimeOffset.MinValue;
     private long lastStep = -1;
 
@@ -228,7 +229,7 @@ public sealed class Ecosystem
             revoked.Clear();
             var oldName = naming;
             naming = null;
-            MergeLocked(payload["members"] as JsonArray, payload["revoked"] as JsonArray);
+            MergeLocked(payload["members"] as JsonArray, payload["revoked"] as JsonArray, trusted: true);
             MergeNameLocked(payload["name"]);
             if (certs.TryGetValue(DeviceId, out var mine) && Active(mine) && mine.PublicKey == PublicKey)
             {
@@ -301,7 +302,7 @@ public sealed class Ecosystem
         lock (gate)
         {
             if (id is null) return false;
-            changed = MergeLocked(members as JsonArray, revocations as JsonArray);
+            changed = MergeLocked(members as JsonArray, revocations as JsonArray, trusted: false);
             changed |= MergeNameLocked(named);
             // Taken out of the group by another computer: this device leaves it too (its list, its code, its connections).
             if (id is not null && certs.TryGetValue(DeviceId, out var mine) && !Active(mine))
@@ -325,9 +326,20 @@ public sealed class Ecosystem
         lock (gate)
         {
             if (id is null || !certs.TryGetValue(deviceId, out var target) || !Active(target)) return false;
-            var revocation = new Revocation(deviceId, DeviceId, now, "");
+            // Always after the certificate it cancels, even when the clock that dated it runs ahead of this one.
+            var revocation = new Revocation(deviceId, DeviceId, now > target.IssuedAt ? now : target.IssuedAt.AddMilliseconds(1), "");
             revocation = revocation with { Signature = SignText(revocation.Payload(id)) };
             revoked[deviceId] = revocation;
+            // Nothing new is taken from a removed computer (see MergeLocked): what it had vouched for is vouched for again
+            // from here, so members that have not heard of those devices yet can still take them in.
+            foreach (var theirs in certs.Values.Where(c => c.IssuerId == deviceId && c.DeviceId != deviceId && c.DeviceId != DeviceId && Active(c)).ToArray())
+                certs[theirs.DeviceId] = Sign(theirs with { IssuerId = DeviceId, IssuedAt = now > theirs.IssuedAt ? now : theirs.IssuedAt.AddMilliseconds(1), Signature = "" });
+            // The same for the removals it had made: they must still reach members that have not heard of them.
+            foreach (var past in revoked.Values.Where(r => r.IssuerId == deviceId && r.DeviceId != deviceId).ToArray())
+            {
+                var mine = past with { IssuerId = DeviceId, Signature = "" };
+                revoked[past.DeviceId] = mine with { Signature = SignText(mine.Payload(id)) };
+            }
             Save();
         }
         Changed?.Invoke();
@@ -339,7 +351,12 @@ public sealed class Ecosystem
     private MemberCert Sign(MemberCert unsigned) => unsigned with { Signature = SignText(unsigned.Payload(id!)) };
 
     /// <summary>Learns every certificate and revocation that checks out, repeating while a new one makes others checkable.</summary>
-    private bool MergeLocked(JsonArray? members, JsonArray? revocations)
+    /// <param name="trusted">
+    /// True for this device's own file and for what the approving computer sent with the code: history, where a computer removed
+    /// later rightly appears as the one that vouched. False for what a member (or somebody claiming to be one) sends: nothing
+    /// signed by a removed computer is accepted then, whatever date it carries, since it chooses the date itself.
+    /// </param>
+    private bool MergeLocked(JsonArray? members, JsonArray? revocations, bool trusted)
     {
         // At most MaxMerge of each per message, and what is already known is skipped before any signature is checked: a device
         // that has not signed in yet cannot make this computer spend seconds on thousands of forged certificates.
@@ -353,7 +370,7 @@ public sealed class Ecosystem
             progress = false;
             foreach (var cert in pendingCerts.ToArray())
             {
-                if (!CertChecks(cert)) continue;
+                if (!trusted && Removed(cert.IssuerId) || !CertChecks(cert)) continue;
                 pendingCerts.Remove(cert);
                 if (certs.TryGetValue(cert.DeviceId, out var have) && have.IssuedAt >= cert.IssuedAt) continue;
                 certs[cert.DeviceId] = cert;
@@ -361,7 +378,8 @@ public sealed class Ecosystem
             }
             foreach (var rev in pendingRevs.ToArray())
             {
-                if (!RevocationChecks(rev)) continue;
+                // A device may always say it leaves; a removed computer says nothing about the others.
+                if (!trusted && rev.IssuerId != rev.DeviceId && Removed(rev.IssuerId) || !RevocationChecks(rev)) continue;
                 pendingRevs.Remove(rev);
                 if (revoked.TryGetValue(rev.DeviceId, out var have) && have.At >= rev.At) continue;
                 revoked[rev.DeviceId] = rev;
@@ -370,6 +388,8 @@ public sealed class Ecosystem
         }
         return any;
     }
+
+    private bool Removed(string deviceId) => certs.TryGetValue(deviceId, out var cert) && !Active(cert);
 
     private bool CertChecks(MemberCert cert)
     {
@@ -450,6 +470,7 @@ public sealed class Ecosystem
             shownStep = Math.Min(Math.Max(shownStep, current) + 1, current + 3);
             lastStep = Math.Max(lastStep, shownStep - 1);
             failures = 0;
+            locks = 0;
             return Totp.Code(totpSecret, shownStep);
         }
     }
@@ -489,6 +510,7 @@ public sealed class Ecosystem
             if (match is null) return Fail(now);
             lastStep = matchStep;
             failures = 0;
+            locks = 0;
             code = match;
             return true;
         }
@@ -496,17 +518,26 @@ public sealed class Ecosystem
 
     private bool Fail(DateTimeOffset now)
     {
-        if (++failures >= MaxCodeTries) { lockedUntil = now + LockTime; failures = 0; }
+        // Each pause is twice the one before, up to an hour: guessing for days gets nowhere.
+        if (++failures >= MaxCodeTries) { lockedUntil = now + LockTime * Math.Min(1 << Math.Min(locks++, 10), 60); failures = 0; }
         return false;
     }
 
     /// <summary>What a joining device sends instead of the code itself: HMAC(code, nonce, who it is, its key).</summary>
     public static string EnrollProof(string code, string nonce, string deviceId, string publicKey, string binding = "") =>
-        Convert.ToBase64String(HMACSHA256.HashData(Encoding.UTF8.GetBytes(code), Encoding.UTF8.GetBytes($"enroll:{nonce}:{deviceId}:{publicKey}" + (binding.Length > 0 ? ":" + binding : ""))));
+        Convert.ToBase64String(HMACSHA256.HashData(Stretch(code, nonce, binding), Encoding.UTF8.GetBytes($"enroll:{nonce}:{deviceId}:{publicKey}" + (binding.Length > 0 ? ":" + binding : ""))));
 
     /// <summary>What the approving computer sends back with the ecosystem, to show it knew the code.</summary>
     public static string EnrollAnswer(string code, string nonce, string deviceId, string approverId, string ecosystemId, string binding = "") =>
-        Convert.ToBase64String(HMACSHA256.HashData(Encoding.UTF8.GetBytes(code), Encoding.UTF8.GetBytes($"approver:{nonce}:{deviceId}:{approverId}:{ecosystemId}" + (binding.Length > 0 ? ":" + binding : ""))));
+        Convert.ToBase64String(HMACSHA256.HashData(Stretch(code, nonce, binding), Encoding.UTF8.GetBytes($"approver:{nonce}:{deviceId}:{approverId}:{ecosystemId}" + (binding.Length > 0 ? ":" + binding : ""))));
+
+    /// <summary>
+    /// The code turned into a key that is slow to compute. Somebody posing as the computer gets the proof and could try the million
+    /// codes against it: this way that takes far longer than the code lasts on an ordinary computer (not a guarantee against
+    /// graphics cards; the person's approval, with the verification number, is what finally keeps a stranger out).
+    /// </summary>
+    private static byte[] Stretch(string code, string nonce, string binding) =>
+        Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(code), Encoding.UTF8.GetBytes($"enroll:{nonce}:{binding}"), 200_000, HashAlgorithmName.SHA256, 32);
 
     // ---- Saved on disk (ecosystem.json); the private key and the code secret are sealed for this Windows user ----
 
@@ -530,7 +561,7 @@ public sealed class Ecosystem
             if ((string?)root["id"] is { Length: 32 } saved)
             {
                 id = saved;
-                MergeLocked(root["members"] as JsonArray, root["revoked"] as JsonArray);
+                MergeLocked(root["members"] as JsonArray, root["revoked"] as JsonArray, trusted: true);
                 MergeNameLocked(root["name"]);
                 if (!certs.TryGetValue(DeviceId, out var mine) || mine.PublicKey != PublicKey) { id = null; certs.Clear(); revoked.Clear(); }
             }

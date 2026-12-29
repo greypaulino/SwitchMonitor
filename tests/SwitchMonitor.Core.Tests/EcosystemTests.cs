@@ -85,6 +85,77 @@ internal static class EcosystemTests
     }
 
     [Test]
+    public static void ARemovedComputerCannotBringAnyoneInNorTakeAnyoneOut()
+    {
+        string pa = Temp(), pb = Temp(), pc = Temp(), pd = Temp(), pn = Temp();
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var past = now.AddMinutes(-10);
+            var a = new Ecosystem(pa, NewId(), "Desk");
+            var b = new Ecosystem(pb, NewId(), "Laptop");
+            var c = new Ecosystem(pc, NewId(), "Tower");
+            var d = new Ecosystem(pd, NewId(), "Pixel", "phone");
+            a.Admit(b.DeviceId, b.Name, b.Kind, b.PublicKey, past);
+            b.Join(a.Export());
+            a.Admit(c.DeviceId, c.Name, c.Kind, c.PublicKey, past);
+            c.Join(a.Export());
+            b.Merge(a.Export()["members"], null);
+            // The laptop had taken a tablet out, which the tower has not heard of.
+            var tablet = new Ecosystem(pn, NewId(), "Tab", "phone");
+            a.Admit(tablet.DeviceId, tablet.Name, tablet.Kind, tablet.PublicKey, past);
+            c.Merge(a.Export()["members"], null);
+            b.Merge(a.Export()["members"], null);
+            b.Revoke(tablet.DeviceId, past.AddMinutes(2));
+            a.Merge(null, b.Export()["revoked"]);
+            // The laptop adds a phone that the desk has not heard of yet, then the desk takes the laptop out.
+            b.Admit(d.DeviceId, d.Name, d.Kind, d.PublicKey, past);
+            d.Join(b.Export());
+            a.Merge(b.Export()["members"], null);
+            Assert.True(a.Revoke(b.DeviceId, now));
+
+            // Dated before its removal and signed with its own key: still refused.
+            var cert = new MemberCert(NewId(), "x", "computer", d.PublicKey, b.DeviceId, past.AddMinutes(1), "");
+            cert = cert with { Signature = b.SignText(cert.Payload(a.Id!)) };
+            a.Merge(new JsonArray(cert.ToJson()), null);
+            Assert.True(!a.IsMember(cert.DeviceId), "no newcomer through a removed computer");
+
+            var out_ = new Revocation(c.DeviceId, b.DeviceId, now.AddMinutes(1), "");
+            out_ = out_ with { Signature = b.SignText(out_.Payload(a.Id!)) };
+            a.Merge(null, new JsonArray(out_.ToJson()));
+            Assert.True(a.IsMember(c.DeviceId), "a removed computer takes nobody out");
+
+            // What it had vouched for stays, also for a member that only now hears of it.
+            var export = a.Export();
+            c.Merge(export["members"], export["revoked"]);
+            Assert.True(a.IsMember(d.DeviceId) && c.IsMember(d.DeviceId), "the phone it added stays");
+            Assert.True(!c.IsMember(b.DeviceId), "and it is out everywhere");
+            Assert.True(!c.IsMember(tablet.DeviceId), "what it had removed stays removed");
+        }
+        finally { foreach (string p in new[] { pa, pb, pc, pd, pn }) File.Delete(p); }
+    }
+
+    [Test]
+    public static void ARemovedFounderCannotSignItselfBackIn()
+    {
+        string pa = Temp(), pb = Temp();
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var a = new Ecosystem(pa, NewId(), "Desk");
+            var b = new Ecosystem(pb, NewId(), "Laptop");
+            a.Admit(b.DeviceId, b.Name, b.Kind, b.PublicKey, now.AddMinutes(-10));
+            b.Join(a.Export());
+            Assert.True(b.Revoke(a.DeviceId, now));
+            var root = new MemberCert(a.DeviceId, "Desk", "computer", a.PublicKey, a.DeviceId, now.AddMinutes(1), "");
+            root = root with { Signature = a.SignText(root.Payload(b.Id!)) };
+            b.Merge(new JsonArray(root.ToJson()), null);
+            Assert.True(!b.IsMember(a.DeviceId), "the founder stays out until a computer of the group adds it again");
+        }
+        finally { File.Delete(pa); File.Delete(pb); }
+    }
+
+    [Test]
     public static void TheGroupNameIsSignedByAComputerAndTheNewestSpreads()
     {
         string pa = Temp(), pb = Temp(), pc = Temp();
@@ -238,6 +309,10 @@ internal static class EcosystemTests
             Assert.True(b.IsLocked(now));
             Assert.True(!b.CheckEnrollProof(Ecosystem.EnrollProof(b.Code(now), "n", id, key), "n", id, key, now, out _), "locked even for the right code");
             Assert.True(!b.IsLocked(now + Ecosystem.LockTime + TimeSpan.FromSeconds(1)));
+
+            var later = now + Ecosystem.LockTime + TimeSpan.FromSeconds(1);
+            for (int i = 0; i < Ecosystem.MaxCodeTries; i++) b.CheckEnrollProof(Ecosystem.EnrollProof("999999", "n", id, key), "n", id, key, later, out _);
+            Assert.True(b.IsLocked(later + Ecosystem.LockTime + TimeSpan.FromSeconds(1)), "the second pause is longer");
         }
         finally { File.Delete(pa); }
     }

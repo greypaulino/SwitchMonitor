@@ -23,7 +23,9 @@ import kotlin.math.abs
 /**
  * Brightness from device to device, with no computer in between. A device that shares its screen listens on UDP port 47822;
  * another one of the group asks who is there and sets the level. Every message is signed with the sender's key and carries
- * its certificate, so only members of "My devices" are heard, and an old message cannot be played again.
+ * its certificate, so only members of "My devices" are heard, and an old message cannot be played again. The whole message is
+ * also encrypted with a key only the group can work out: these go to every address of the network, and someone else on it
+ * must not learn the devices' names and identifiers.
  */
 object DirectScreens {
     private const val PORT = 47822
@@ -46,15 +48,33 @@ object DirectScreens {
 
     @Synchronized private fun stamp(): Long = maxOf(System.currentTimeMillis(), lastAt + 1).also { lastAt = it }
 
+    private val MAGIC = "SMD2".toByteArray()
+    private val random = java.security.SecureRandom()
+
+    private fun cipher(mode: Int, iv: ByteArray): javax.crypto.Cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply {
+        init(mode, javax.crypto.spec.SecretKeySpec(MyDevices.broadcastKey(), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+    }
+
+    private fun seal(plain: ByteArray): ByteArray {
+        val iv = ByteArray(12).also(random::nextBytes)
+        return MAGIC + iv + cipher(javax.crypto.Cipher.ENCRYPT_MODE, iv).doFinal(plain)
+    }
+
+    /** Throws for anything not sealed with this group's key. */
+    private fun open(data: ByteArray): ByteArray {
+        require(data.size > 32 && data.copyOfRange(0, 4).contentEquals(MAGIC))
+        return cipher(javax.crypto.Cipher.DECRYPT_MODE, data.copyOfRange(4, 16)).doFinal(data, 16, data.size - 16)
+    }
+
     private fun message(type: String, to: String, percent: Int): ByteArray {
         val at = stamp()
         val me = MyDevices.deviceId
-        return JSONObject().put("t", type).put("from", me).put("to", to).put("percent", percent).put("at", at)
+        return seal(JSONObject().put("t", type).put("from", me).put("to", to).put("percent", percent).put("at", at)
             .put("model", MirrorService.modelMessage().optString("model"))   // only a label, so it is not signed
             .put("sig", MyDevices.sign("direct|$type|$me|$to|$percent|$at"))
             .put("dim", dims)
             .put("cert", MyDevices.ownCert()).put("revoked", MyDevices.export().optJSONArray("revoked"))
-            .toString().toByteArray()
+            .toString().toByteArray())
     }
 
     private fun send(socket: DatagramSocket, to: SocketAddress, data: ByteArray) {
@@ -63,7 +83,7 @@ object DirectScreens {
 
     /** The message, when it is from a member of the group, for this device, new, and properly signed. */
     private fun read(packet: DatagramPacket): JSONObject? = try {
-        val o = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8))
+        val o = JSONObject(String(open(packet.data.copyOf(packet.length)), Charsets.UTF_8))
         val type = o.getString("t")
         val from = o.getString("from")
         val to = o.getString("to")

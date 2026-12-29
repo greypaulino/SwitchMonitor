@@ -748,7 +748,10 @@ public sealed class PhoneBridge : ObservableObject, IRemoteHost, IDisposable
         {
             bool seen = here.GetBoolean();
             int away = message.TryGetProperty("away", out var a) && a.TryGetInt32(out int s) ? Math.Clamp(s, 0, 600) : 0;
-            _ = dispatcher.InvokeAsync(() => Presence.OnCamera(phoneId, seen, away));
+            // How much of its picture the person fills (per cent); older apps do not say.
+            int? fills = message.TryGetProperty("fills", out var f) && f.TryGetInt32(out int size) ? Math.Clamp(size, 0, 100) : null;
+            string device = marketNames.GetValueOrDefault(phoneId, phoneName);
+            _ = dispatcher.InvokeAsync(() => Presence.OnCamera(phoneId, seen, away, device, fills));
             return;
         }
     }

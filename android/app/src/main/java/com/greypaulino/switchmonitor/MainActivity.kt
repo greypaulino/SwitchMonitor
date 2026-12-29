@@ -66,6 +66,22 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == RESULT_OK) Updates.installTest(this) else Updates.dropTest()
     }
 
+    private var afterProof: (() -> Unit)? = null
+    private val proof = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        val next = afterProof
+        afterProof = null
+        if (result.resultCode == RESULT_OK) next?.invoke()
+    }
+
+    /** Runs [next] after this device's own PIN, pattern or fingerprint (at once when it has no lock). */
+    @Suppress("DEPRECATION")
+    fun proveOwner(what: String, next: () -> Unit) {
+        val confirm = getSystemService(android.app.KeyguardManager::class.java).createConfirmDeviceCredentialIntent("SwitchMonitor", what)
+        if (confirm == null) { next(); return }
+        afterProof = next
+        proof.launch(confirm)
+    }
+
     /** A computer sent a test version: it is installed only after this phone's own PIN (or pattern, or fingerprint). */
     @Suppress("DEPRECATION")
     fun askTestUpdate() {

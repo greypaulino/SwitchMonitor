@@ -13,8 +13,8 @@ android {
         applicationId = "com.greypaulino.switchmonitor"
         minSdk = 23          // Android 6.0
         targetSdk = 37
-        versionCode = 5
-        versionName = "2.2.0"
+        versionCode = 6
+        versionName = "2.2.1"
 
         // The person detector is native code: only the two processors real phones and tablets use.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -56,6 +56,11 @@ dependencies {
     // Apache 2.0; the person detector of Presence. The model ships in the app, so nothing that downloads models from Play is needed
     // (it brought WorkManager, which the release build broke at start).
     implementation("com.google.mediapipe:tasks-vision:1.5.0") { exclude(group = "com.google.android.play") }
+    // What MediaPipe brings, raised past published denial-of-service advisories.
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-android")
+        implementation("com.google.protobuf:protobuf-javalite:4.27.5")
+    }
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

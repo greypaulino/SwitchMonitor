@@ -376,8 +376,12 @@ object Remote {
         val clean = code.trim()
         enrollCode = clean
         _ui.update { it.copy(enrolling = true) }
-        s.send(JSONObject().put("type", "enroll").put("deviceId", MyDevices.deviceId).put("name", deviceName()).put("kind", "phone")
-            .put("key", MyDevices.publicKey).put("proof", MyDevices.enrollProof(clean, challenge, s.binding)).toString())
+        val nonce = challenge
+        // The proof takes a moment to compute: not on the screen's thread.
+        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            s.send(JSONObject().put("type", "enroll").put("deviceId", MyDevices.deviceId).put("name", deviceName()).put("kind", "phone")
+                .put("key", MyDevices.publicKey).put("proof", MyDevices.enrollProof(clean, nonce, s.binding)).toString())
+        }
     }
 
     // ---- The group: the phone talks to EVERY computer of "My devices", not to one that passes the others on. Each gives its own
@@ -922,6 +926,7 @@ object Remote {
         cableJob = scope.launch {
             var last = false
             var tries = 0
+            var waited = 0
             while (true) {
                 delay(1000)
                 // Plugged into a computer with tethering off: the person is offered to turn it on (Android lets only them do it).
@@ -929,8 +934,12 @@ object Remote {
                 // Switching tethering makes the cable blink: only a cable out for a while counts as unplugged.
                 unpluggedFor = if (plugged) 0 else unpluggedFor + 1
                 if (unpluggedFor >= 8) { tetherOffered = false; Discovery.avoidCable = false }
-                if (wanted && plugged && !tethering && !tetherOffered) {
+                // Just started (or just updated): Android takes a few seconds to connect the service that is turned on. Deciding before
+                // that would only leave a notification to be tapped on this phone.
+                val connecting = !MirrorControl.enabled && MirrorControl.allowed(appContext) && waited++ < 15
+                if (wanted && plugged && !tethering && !tetherOffered && !connecting) {
                     tetherOffered = true
+                    android.util.Log.i("UsbTether", "plugged in with tethering off; accessibility=${MirrorControl.enabled}")
                     if (MirrorControl.enabled) {
                         // With the Accessibility service on, the page opens and the switch is turned on by itself; if Android did not let it (screen off, say), the notification is the way.
                         UsbTether.open(appContext)
